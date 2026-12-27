@@ -31,3 +31,7 @@ htmlcov/
 Thumbs.db
 .idea/
 .vscode/
+
+# Dados do jogo: a versão que vale é a da Discloud.
+# A barra inicial evita ignorar comandos/biblioteca e tests/biblioteca.
+/biblioteca/
