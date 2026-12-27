@@ -40,12 +40,10 @@ Exemplo: o combate tem as telas em `comandos/jogo/combate.py`, as regras em `uti
 
 - Não mude os nomes das pastas dentro de `biblioteca/`: o bot procura os dados por esses nomes.
 - Os arquivos `.env` guardam as senhas do bot. Nunca envie nem publique esses arquivos.
-- `biblioteca/` não vai para o GitHub. A versão que vale é a da Discloud: baixe backups de lá com frequência.
-- O histórico do GitHub ainda tem dados antigos dos jogadores. Mantenha o repositório privado.
+- `biblioteca/` tem dados dos jogadores. Mantenha o repositório privado.
 
 ## Instalar em outro computador
 
 1. Instale o Python 3.13 ou mais novo.
 2. Copie a pasta do projeto, com o arquivo `.env`.
-3. Baixe um backup da Discloud e copie a pasta `biblioteca/` dele para a pasta do projeto.
-4. Abra `INICIAR_BOT.bat`. Na primeira vez, ele instala o que falta.
+3. Abra `INICIAR_BOT.bat`. Na primeira vez, ele instala o que falta.
