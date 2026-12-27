@@ -13,8 +13,8 @@ import uuid
 
 from dotenv import dotenv_values
 
-from comandos.quadribol import anexos_vassoura, montar_publicacao_linha_vassouras
-from utils.quadribol import linhas_vassouras
+from comandos.jogo.quadribol import anexos_vassoura, montar_publicacao_linha_vassouras
+from utils.jogo.quadribol import linhas_vassouras
 
 
 THREAD_ID = "1516602986267283588"

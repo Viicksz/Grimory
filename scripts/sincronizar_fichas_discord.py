@@ -14,13 +14,13 @@ RAIZ = Path(__file__).resolve().parents[1]
 if str(RAIZ) not in sys.path:
     sys.path.insert(0, str(RAIZ))
 
-from comandos.ficha import (
+from comandos.fichas.ficha import (
     anexos_ficha,
     dividir_embeds_publicacao_personagem,
 )
-from utils.fichas import FichaPersonagem, PASTA_FICHAS, salvar_ficha
-from utils.midia import AnexoLocal
-from utils.publicacao_fichas import (
+from utils.fichas.fichas import FichaPersonagem, PASTA_FICHAS, salvar_ficha
+from utils.geral.midia import AnexoLocal
+from utils.fichas.publicacao_fichas import (
     cabecalho_personagem,
     cabecalho_personagem_parte_2,
     destino_personagem,

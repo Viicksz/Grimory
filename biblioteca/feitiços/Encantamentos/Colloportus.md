@@ -1,5 +1,75 @@
 # Colloportus
 
+<!-- GRIMORY_COMBATE
+{
+  "versao": 2,
+  "estado": "completa",
+  "mira": "Campo de Visão",
+  "detalhes_mira": "",
+  "tipo_acao": "Padrão",
+  "ativacao": "Instantânea",
+  "gatilho": "",
+  "duracao": {
+    "valor": "6d20",
+    "unidade": "Minuto"
+  },
+  "alcance": "Curto",
+  "detalhes_alcance": "",
+  "alvo": "Objeto",
+  "detalhes_alvo": "",
+  "area": "",
+  "tipos": [
+    "Utilidade"
+  ],
+  "respostas": [
+    "Contra-feitiço"
+  ],
+  "acumulo": "Substitui o anterior",
+  "encerramento": "O efeito se encerra quando a duração indicada se esgota.",
+  "encerramento_tipo": "Duração definida",
+  "contramagia": [
+    "Alohomora"
+  ],
+  "concentracao": {
+    "exigida": false,
+    "pericia": "Vontade",
+    "cd": "Mesma CD do feitiço",
+    "gatilho": "Sempre que houver uma distração"
+  },
+  "protecao": {
+    "pv": "",
+    "cobertura": "",
+    "reducao": ""
+  },
+  "dano": {
+    "inicial": "",
+    "tipo_inicial": "",
+    "sustentado": "",
+    "tipo_sustentado": "",
+    "frequencia": ""
+  },
+  "cura": {
+    "formula": "",
+    "recurso": "",
+    "frequencia": ""
+  },
+  "defesa": {
+    "momento": "Não é defesa",
+    "ajuste_cd_reacao": 0,
+    "ocasioes": "",
+    "propriedades": []
+  },
+  "contra_feitico": {
+    "habilitado": false,
+    "momento": "",
+    "feiticos": [],
+    "propriedades": [],
+    "resultado": ""
+  },
+  "revisado_em": "2026-11-05T11:49:12"
+}
+GRIMORY_COMBATE -->
+
 Categoria:
 Encantamentos
 

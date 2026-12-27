@@ -19,7 +19,7 @@ CONFIGURACAO = {
     **dotenv_values(RAIZ / ".env.discord-webhook"),
 }
 
-from utils.quadribol import carregar_manobras
+from utils.jogo.quadribol import carregar_manobras
 
 
 GUIA = RAIZ / "exports" / "quadribol" / "guia-jogadores-discord.md"

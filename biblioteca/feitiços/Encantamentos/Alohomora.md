@@ -11,7 +11,10 @@
   "gatilho": "",
   "duracao": {
     "valor": "",
-    "unidade": "Instantâneo"
+    "unidade": "Instantâneo",
+    "especial": "",
+    "fora_combate": "",
+    "em_combate": ""
   },
   "alcance": "Curto",
   "detalhes_alcance": "",
@@ -19,13 +22,16 @@
   "detalhes_alvo": "",
   "area": "",
   "tipos": [
-    "Utilidade"
+    "Utilidade",
+    "Contra-feitiço"
   ],
   "respostas": [
     "Nenhuma"
   ],
   "acumulo": "Não acumula",
-  "encerramento": "Efeito é aplicado instantaneamente",
+  "encerramento": "O feitiço é de uso único: seu efeito se resolve imediatamente após a execução e não permanece ativo.",
+  "encerramento_tipo": "Uso único (instantâneo)",
+  "contramagia": [],
   "concentracao": {
     "exigida": false,
     "pericia": "Vontade",
@@ -56,15 +62,21 @@
     "propriedades": []
   },
   "contra_feitico": {
-    "habilitado": false,
-    "momento": "",
-    "feiticos": [],
+    "habilitado": true,
+    "momento": "Reação imediata",
+    "feiticos": [
+      "Colloportus"
+    ],
+    "tipo_automatico": false,
     "propriedades": [],
     "resultado": ""
   },
-  "revisado_em": "2026-09-25T19:01:33"
+  "revisado_em": "2026-11-05T17:40:41"
 }
 GRIMORY_COMBATE -->
+
+
+
 
 
 Categoria:

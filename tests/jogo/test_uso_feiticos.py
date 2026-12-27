@@ -1,0 +1,474 @@
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import discord
+from discord.ext import commands
+
+from comandos.biblioteca.executar import ItemIndice
+from comandos.jogo.combate import (
+    AlvosAreaView,
+    AtaqueExternoModal,
+    BarreiraAtaqueView,
+    CategoriaFeiticoCombateView,
+    CombateCog,
+    ControleCombateView,
+    ExecutarAtaqueView,
+    ReacaoAtaqueView,
+    SelecionarAlvoAtaqueView,
+    _dano_feitico,
+    embed_acoes_turno,
+    embed_combate,
+)
+from tests.jogo.test_combate import participante
+from utils.fichas.fichas import FichaPersonagem
+from utils.geral.biblioteca import EntradaBiblioteca
+from utils.jogo.combate import (
+    EQUIPE_ALIADOS,
+    EQUIPE_OPONENTES,
+    aplicar_dano_combate,
+    atingir_barreira,
+    avancar_turno,
+    barreiras_ativas,
+    carregar_combate,
+    criar_combate,
+    encerrar_efeito,
+    iniciar_combate,
+    salvar_combate,
+)
+from utils.jogo.feiticos_combate import normalizar_perfil
+from utils.jogo.uso_feiticos import (
+    CandidatoFeitico,
+    alvos_do_feitico,
+    aplicar_feitico,
+    rolar_cura,
+    sugerir_feiticos,
+)
+
+ESCUDO = {
+    "tipos": ["Proteção"],
+    "protecao": {"pv": "4", "cobertura": "Lampejos", "reducao": ""},
+    "duracao": {"valor": "2", "unidade": "Rodada"},
+}
+
+
+def perfil(**campos):
+    return normalizar_perfil(campos)
+
+
+def item(nome: str, dados: dict | None = None, descricao: str = "") -> ItemIndice:
+    entrada = EntradaBiblioteca(nome, descricao, {})
+    if dados is not None:
+        entrada.perfil_combate = perfil(**dados)
+    return ItemIndice(nome, entrada, nome)
+
+
+def cena():
+    combate = criar_combate(1)
+    combate.participantes = [
+        participante("Ana", EQUIPE_ALIADOS, bonus=9),
+        participante("Beto", EQUIPE_ALIADOS, bonus=5),
+        participante("Vilão", EQUIPE_OPONENTES, bonus=1),
+    ]
+    iniciar_combate(combate, lambda *_: 10)
+    return combate, *combate.participantes
+
+
+class BarreiraTests(unittest.TestCase):
+    def test_ataque_tira_um_e_critico_tira_dois(self) -> None:
+        combate, ana, beto, _ = cena()
+        aplicar_feitico(combate, ana.identificador, beto.identificador, "Protego", perfil(**ESCUDO))
+        barreira = barreiras_ativas(beto)[0]
+        atingir_barreira(combate, beto.identificador, barreira["id"], critico=False)
+        self.assertEqual(barreira["pv"], 3)
+        atingir_barreira(combate, beto.identificador, barreira["id"], critico=True)
+        self.assertEqual(barreira["pv"], 1)
+        texto = atingir_barreira(combate, beto.identificador, barreira["id"], critico=False)
+        self.assertIn("quebrou", texto)
+        self.assertEqual(beto.efeitos, [])
+        with self.assertRaises(ValueError):
+            atingir_barreira(combate, beto.identificador, barreira["id"], critico=False)
+
+    def test_acumulo(self) -> None:
+        for regra, quantidade, pv in (("Não acumula", 1, 3), ("", 1, 4), ("Acumula", 2, 3)):
+            with self.subTest(regra=regra):
+                combate, ana, beto, _ = cena()
+                dados = perfil(**ESCUDO)
+                dados["acumulo"] = regra
+                alvo = (combate, ana.identificador, beto.identificador, "Protego", dados)
+                aplicar_feitico(*alvo)
+                atingir_barreira(
+                    combate, beto.identificador, beto.efeitos[0]["id"], critico=False
+                )
+                aplicar_feitico(*alvo)
+                self.assertEqual(len(beto.efeitos), quantidade)
+                self.assertEqual(beto.efeitos[0]["pv"], pv)
+
+
+class RodadasTests(unittest.TestCase):
+    def test_barreira_em_si_dura_duas_rodadas_completas(self) -> None:
+        combate, ana, _, _ = cena()
+        aplicar_feitico(combate, ana.identificador, ana.identificador, "Protego", perfil(**ESCUDO))
+        for _ in range(6):
+            avancar_turno(combate)
+            self.assertTrue(barreiras_ativas(ana))
+        avancar_turno(combate)
+        self.assertFalse(barreiras_ativas(ana))
+
+    def test_dano_por_rodada_conta_para_o_conjurador_e_termina(self) -> None:
+        combate, ana, _, vilao = cena()
+        dados = perfil(
+            tipos=["Dano"], dano={"inicial": "1d6", "sustentado": "+2"},
+            duracao={"valor": "2", "unidade": "Turno"},
+        )
+        aplicar_feitico(combate, ana.identificador, vilao.identificador, "Incêndio", dados)
+        self.assertEqual(vilao.pv_atual, 20)
+        for _ in range(9):
+            avancar_turno(combate)
+        self.assertEqual(vilao.pv_atual, 16)
+        self.assertEqual(ana.dano_causado, 4)
+        self.assertEqual(vilao.efeitos, [])
+
+    def test_cura_por_rodada_levanta_quem_caiu(self) -> None:
+        combate, ana, beto, _ = cena()
+        dados = perfil(
+            tipos=["Cura"], cura={"formula": "2", "recurso": "vida", "continua": "6", "rodadas": "2"}
+        )
+        aplicar_feitico(combate, ana.identificador, beto.identificador, "Asclépio", dados)
+        beto.pv_atual = 0
+        self.assertIs(avancar_turno(combate), beto)
+        self.assertEqual(beto.pv_atual, 6)
+        self.assertIn("recuperou 6", embed_combate(combate).description)
+
+    def test_sustentado_termina_quando_conjurador_cai(self) -> None:
+        combate, ana, _, vilao = cena()
+        dados = perfil(
+            tipos=["Controle"], ativacao="Sustentada",
+            efeito_combate={"condicao": "Impedido", "regra": ""},
+        )
+        aplicar_feitico(combate, ana.identificador, vilao.identificador, "Laço", dados)
+        self.assertEqual(len(vilao.efeitos), 1)
+        aplicar_dano_combate(combate, vilao.identificador, ana.identificador, 50, "Raio")
+        self.assertEqual(vilao.efeitos, [])
+
+    def test_efeitos_sobrevivem_ao_salvar_e_combate_antigo_abre(self) -> None:
+        combate, ana, beto, _ = cena()
+        aplicar_feitico(combate, ana.identificador, beto.identificador, "Protego", perfil(**ESCUDO))
+        with tempfile.TemporaryDirectory() as pasta:
+            caminho = Path(pasta) / "combate.md"
+            salvar_combate(combate, caminho)
+            lido = carregar_combate(caminho)
+            self.assertEqual(barreiras_ativas(lido.participantes[1])[0]["pv"], 4)
+            linhas = caminho.read_text(encoding="utf-8").splitlines()
+            indice = next(i for i, linha in enumerate(linhas) if '"efeitos"' in linha)
+            dados = json.loads(linhas[indice].removeprefix("- "))
+            for registro in dados["participantes"]:
+                registro.pop("efeitos")
+            linhas[indice] = "- " + json.dumps(dados)
+            caminho.write_text("\n".join(linhas), encoding="utf-8")
+            self.assertEqual(carregar_combate(caminho).participantes[1].efeitos, [])
+
+    def test_encerrar_efeito(self) -> None:
+        combate, ana, beto, _ = cena()
+        aplicar_feitico(combate, ana.identificador, beto.identificador, "Protego", perfil(**ESCUDO))
+        encerrar_efeito(combate, beto.efeitos[0]["id"])
+        self.assertEqual(beto.efeitos, [])
+
+
+class CuraEAlvosTests(unittest.TestCase):
+    def test_formulas_escritas_nas_fichas(self) -> None:
+        for formula, esperado in (
+            ("2d6+4+med de cura", 13), ("4+bônus de med. de cura", 7),
+            ("3d6+Bônus de Med. de Cura", 12), ("1d4+Med de Cura", 6),
+        ):
+            with self.subTest(formula=formula):
+                self.assertEqual(rolar_cura(formula, 3, lambda *_: 3)[0], esperado)
+        with self.assertRaises(ValueError):
+            rolar_cura("a critério do mestre", 3)
+
+    def test_cura_nao_passa_do_maximo(self) -> None:
+        combate, ana, beto, _ = cena()
+        beto.pv_atual = 18
+        dados = perfil(tipos=["Cura"], cura={"formula": "9", "recurso": "vida"})
+        linhas = aplicar_feitico(combate, ana.identificador, beto.identificador, "Cura", dados)
+        self.assertEqual(beto.pv_atual, 20)
+        self.assertIn("2 PV", linhas[0])
+
+    def test_quem_pode_receber(self) -> None:
+        combate, ana, beto, vilao = cena()
+        for dados, esperado in (
+            ({"tipos": ["Cura"]}, [ana, beto]),
+            ({"tipos": ["Proteção"], "alcance": "Pessoal"}, [ana]),
+            ({"tipos": ["Proteção"], "alcance": "Contato", "alvo": "Indivíduo"}, [ana, beto]),
+            ({"tipos": ["Utilidade", "Controle"]}, [vilao, ana, beto]),
+            ({"tipos": ["Dano"]}, [vilao]),
+            ({"tipos": ["Utilidade"]}, [vilao, ana, beto]),
+        ):
+            with self.subTest(dados=dados):
+                self.assertEqual(alvos_do_feitico(combate, ana, dados), esperado)
+
+    def test_dados_de_cura_nao_viram_dano(self) -> None:
+        self.assertEqual(
+            _dano_feitico(item("Episkey", descricao="Trata lesões.\n**1d4+Med de Cura**")),
+            "",
+        )
+
+
+class SugestaoTests(unittest.TestCase):
+    def candidatos(self):
+        return [
+            CandidatoFeitico("Raio", perfil(tipos=["Dano"], dano={"inicial": "2d6"}), 12, 5),
+            CandidatoFeitico("Difícil", perfil(tipos=["Dano"], dano={"inicial": "9d6"}), 30, 1),
+            CandidatoFeitico("Cura", perfil(tipos=["Cura"], cura={"formula": "1d4"}), 12, 5),
+            CandidatoFeitico("Escudo", perfil(**ESCUDO), 12, 5),
+        ]
+
+    def test_muda_com_a_situacao(self) -> None:
+        combate, ana, beto, _ = cena()
+        nomes = [s.nome for s in sugerir_feiticos(combate, ana, self.candidatos())]
+        self.assertEqual(nomes, ["Raio", "Escudo"])
+        beto.pv_atual = 3
+        sugestoes = sugerir_feiticos(combate, ana, self.candidatos())
+        self.assertEqual(sugestoes[0].nome, "Cura")
+        self.assertIn("Beto está com 3/20", sugestoes[0].motivo)
+        aplicar_feitico(combate, ana.identificador, ana.identificador, "Escudo", perfil(**ESCUDO))
+        nomes = [s.nome for s in sugerir_feiticos(combate, ana, self.candidatos())]
+        self.assertEqual(nomes, ["Cura", "Raio"])
+
+
+class FluxoDiscordTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.combate, self.ana, self.beto, self.vilao = cena()
+        for pessoa in self.combate.participantes:
+            pessoa.tipo_ficha = "personagem"
+        self.cog = CombateCog(commands.Bot(command_prefix="!", intents=discord.Intents.none()))
+        self.cog.localizar = lambda _: (self.combate, Path("combate.json"))
+
+        async def mutar(_, operacao):
+            operacao(self.combate)
+            return self.combate
+
+        self.cog.mutar = mutar
+        self.cog.atualizar_mensagem = AsyncMock()
+        self.cog.publicar_atualizacao = AsyncMock()
+        self.cog.atualizar_painel_acao = AsyncMock()
+        self.cog.remover_atualizacao_acao = AsyncMock()
+        self.feiticos = {
+            "Protego": item("Protego", ESCUDO),
+            "Episkey": item("Episkey", {"tipos": ["Cura"], "cura": {"formula": "4+med de cura"}}),
+            "Raio": item("Raio", {"tipos": ["Dano"], "dano": {"inicial": "2d6"}}),
+            "Laço": item(
+                "Laço",
+                {"tipos": ["Controle"], "efeito_combate": {"condicao": "Impedido", "regra": ""}},
+            ),
+        }
+        self.ficha = FichaPersonagem("Teste", "Estudantes", "--", "--", "--")
+        for alvo, valor in (
+            ("_encontrar_feitico_combate", self.feiticos.get),
+            ("_ficha_participante", lambda _: self.ficha),
+        ):
+            remendo = patch(f"comandos.jogo.combate.{alvo}", side_effect=valor)
+            remendo.start()
+            self.addCleanup(remendo.stop)
+
+    async def atacar(self, nome, alvo, *, dado=15, critico=False, tipo="feitico"):
+        self.ana.acao_padrao_usada = False
+        return await self.cog.resolver_ataque(
+            "x", self.ana.identificador, alvo.identificador, tipo=tipo, nome=nome, bonus=5,
+            total=20, dado=dado, critico=critico, cd=10, lampejo=False, dano="2d6",
+        )
+
+    def interacao(self):
+        mensagem = SimpleNamespace(id=5, embeds=[discord.Embed()], edit=AsyncMock())
+        return SimpleNamespace(
+            message=mensagem, user=SimpleNamespace(id=1),
+            response=SimpleNamespace(
+                defer=AsyncMock(), edit_message=AsyncMock(), send_message=AsyncMock()
+            ),
+            followup=SimpleNamespace(send=AsyncMock()),
+            edit_original_response=AsyncMock(),
+        )
+
+    async def test_cura_em_aliado_nao_pede_reacao(self) -> None:
+        self.beto.pv_atual = 5
+        _, embed, view = await self.atacar("Episkey", self.beto)
+        self.assertIsNone(view)
+        self.assertGreater(self.beto.pv_atual, 5)
+        self.assertIn("usa Episkey em Beto", embed.title)
+        self.assertIsNone(self.cog.publicar_atualizacao.await_args.args[2:] or None)
+
+    async def test_barreira_segura_com_critico_natural_e_externo(self) -> None:
+        for dado, critico in ((20, False), (None, True)):
+            with self.subTest(dado=dado):
+                self.vilao.efeitos.clear()
+                aplicar_feitico(
+                    self.combate, self.vilao.identificador, self.vilao.identificador,
+                    "Protego", perfil(**ESCUDO),
+                )
+                await self.atacar("Raio", self.vilao, dado=dado, critico=critico)
+                view = self.cog.publicar_atualizacao.await_args.args[2]
+                self.assertIsInstance(view, BarreiraAtaqueView)
+                interacao = self.interacao()
+                await view.children[0].callback(interacao)
+                self.assertEqual(barreiras_ativas(self.vilao)[0]["pv"], 2)
+                self.assertIn("2 PV", interacao.message.embeds[0].fields[-1].value)
+                await view.children[-1].callback(interacao)
+                self.assertIsInstance(
+                    interacao.response.edit_message.await_args.kwargs["view"], ReacaoAtaqueView
+                )
+
+    async def test_condicao_entra_quando_o_alvo_nao_reage(self) -> None:
+        await self.atacar("Laço", self.vilao)
+        view = self.cog.publicar_atualizacao.await_args.args[2]
+        self.assertIsInstance(view, ReacaoAtaqueView)
+        self.assertEqual(self.vilao.efeitos, [])
+        await view.nao_reagir(self.interacao())
+        self.assertEqual(self.vilao.efeitos[0]["condicao"], "Impedido")
+        self.assertIn("Impedido", str(embed_acoes_turno(self.vilao).to_dict()))
+        self.assertIn("Impedido", str(embed_combate(self.combate).to_dict()))
+
+    async def test_ataque_usa_a_penalidade_de_quem_ataca(self) -> None:
+        self.ana.efeitos = [
+            {"id": "1", "tipo": "condicao", "nome": "Ofuscar", "condicao": "Cego",
+             "texto": "-3 em ataques", "conjurador_id": "v", "rodadas": 2}
+        ]
+        view = SelecionarAlvoAtaqueView(
+            self.cog, 1, "x", self.ana.identificador, tipo="feitico", nome="Raio", bonus=5, cd=1,
+            lampejo=False, dano="2d6", externo=False,
+        )
+        view.seletor._values = [self.vilao.identificador]
+        interacao = self.interacao()
+        with patch("utils.jogo.penalidades.random.randint", return_value=10):
+            await view.selecionar(interacao)
+        embed = interacao.edit_original_response.await_args.kwargs["embed"]
+        self.assertIn("Total: `12`", embed.description)
+        self.assertIn("-3 por Ofuscar", embed.description)
+
+    async def abrir_area(self, nome: str, *, total=20, mestre=True):
+        self.canal = SimpleNamespace(send=AsyncMock())
+        self.cog._canal_combate = AsyncMock(return_value=self.canal)
+        self.ana.acao_padrao_usada = False
+        return await self.cog.conjurar_area(
+            "x", self.ana.identificador, nome=nome, bonus=5, total=total, dado=15, cd=10,
+            dano="2d6", painel_privado=SimpleNamespace(id=9),
+            painel_usuario_id=self.combate.moderador_id if mestre else 77,
+        )
+
+    async def confirmar_area(self, view, *alvos):
+        view.escolhidos[0] = [alvo.identificador for alvo in alvos]
+        interacao = self.interacao()
+        await view.confirmar(interacao)
+        return interacao
+
+    async def test_area_hostil_abre_reacao_para_cada_alvo_inclusive_aliado(self) -> None:
+        self.feiticos["Onda"] = item(
+            "Onda", {"tipos": ["Dano"], "alvo": "Área", "area": "6 m", "dano": {"inicial": "2d6"}}
+        )
+        _, _, view = await self.abrir_area("Onda")
+        self.assertIsInstance(view, AlvosAreaView)
+        self.assertEqual(len(view.children[0].options), 3)
+        self.assertTrue(self.ana.acao_padrao_usada)
+        interacao = await self.confirmar_area(view, self.beto, self.vilao)
+        self.assertEqual(self.canal.send.await_count, 2)
+        titulos = [chamada.kwargs["embed"].title for chamada in self.canal.send.await_args_list]
+        self.assertIn("Beto", titulos[0])
+        self.assertIn("Vilão", titulos[1])
+        for chamada in self.canal.send.await_args_list:
+            self.assertIsInstance(chamada.kwargs["view"], ReacaoAtaqueView)
+        resumo = interacao.edit_original_response.await_args.kwargs["embed"]
+        self.assertIn("Beto, Vilão", [campo.value for campo in resumo.fields])
+
+    async def test_area_de_cura_aplica_direto_em_todos(self) -> None:
+        self.feiticos["Chuva"] = item(
+            "Chuva", {"tipos": ["Cura"], "alvo": "Múltiplos", "cura": {"formula": "3"}}
+        )
+        self.ana.pv_atual = self.beto.pv_atual = 5
+        _, _, view = await self.abrir_area("Chuva")
+        await self.confirmar_area(view, self.ana, self.beto)
+        self.assertEqual((self.ana.pv_atual, self.beto.pv_atual), (8, 8))
+        self.canal.send.assert_not_awaited()
+
+    async def test_area_de_jogador_espera_o_mestre_e_falha_nao_pede_alvos(self) -> None:
+        self.feiticos["Onda"] = item("Onda", {"tipos": ["Dano"], "alvo": "Múltiplos"})
+        _, _, view = await self.abrir_area("Onda", mestre=False)
+        self.assertIsNone(view)
+        painel = self.canal.send.await_args.kwargs["view"]
+        self.assertIsInstance(painel, AlvosAreaView)
+        interacao = self.interacao()
+        interacao.user = SimpleNamespace(id=77)
+        self.assertFalse(await painel.interaction_check(interacao))
+        interacao.user = SimpleNamespace(id=self.combate.moderador_id)
+        self.assertTrue(await painel.interaction_check(interacao))
+        _, embed, view = await self.abrir_area("Onda", total=3)
+        self.assertIsNone(view)
+        self.canal.send.assert_not_awaited()
+        self.assertIn("falhou", embed.footer.text)
+
+    async def test_executar_reconhece_feitico_em_area(self) -> None:
+        self.feiticos["Onda"] = item("Onda", {"tipos": ["Dano"], "alvo": "Múltiplos"})
+        self.cog._canal_combate = AsyncMock(return_value=SimpleNamespace(send=AsyncMock()))
+        view = ExecutarAtaqueView(
+            self.cog, 1, "x", self.ana.identificador, tipo="feitico", nome="Onda", bonus=0, cd=1
+        )
+        interacao = self.interacao()
+        await view.children[0].callback(interacao)
+        self.assertIsInstance(
+            interacao.edit_original_response.await_args.kwargs["view"], AlvosAreaView
+        )
+
+    async def test_escudo_como_reacao_segura_e_permanece(self) -> None:
+        for total, critico, pv in ((20, False, 3), (20, True, 2), (1, False, None)):
+            with self.subTest(total=total, critico=critico):
+                self.vilao.efeitos.clear()
+                mensagem = self.interacao().message
+                await self.cog.publicar_contra_feitico(
+                    "x", 5, self.vilao.identificador, "Protego", total, 10, "d20",
+                    self.ana.identificador, "Laço", "", mensagem_direta=mensagem,
+                    embed_base=discord.Embed(), critico=critico,
+                )
+                barreiras = barreiras_ativas(self.vilao)
+                self.assertEqual(barreiras[0]["pv"] if barreiras else None, pv)
+                self.assertEqual(any(e.get("condicao") for e in self.vilao.efeitos), pv is None)
+
+    async def test_lista_de_alvos_e_menu_de_sugestoes(self) -> None:
+        base = dict(tipo="feitico", bonus=0, cd=10, lampejo=False, dano="", externo=False)
+        view = SelecionarAlvoAtaqueView(
+            self.cog, 1, "x", self.ana.identificador, nome="Episkey", **base
+        )
+        self.assertEqual(
+            {opcao.label for opcao in view.children[0].options}, {"Ana", "Beto"}
+        )
+        with (
+            patch(
+                "comandos.jogo.combate.carregar_todos_feiticos",
+                return_value=list(self.feiticos.values()),
+            ),
+            patch("comandos.jogo.combate._feitico_disponivel_para_ficha", return_value=True),
+            patch("comandos.jogo.combate._cd_feitico_por_ficha", return_value=(10, "1º ano")),
+        ):
+            menu = CategoriaFeiticoCombateView(self.cog, 1, "x", self.ana.identificador)
+        opcoes = [opcao.label for opcao in menu.seletor_sugestoes.options]
+        self.assertEqual(opcoes, ["Dano: Raio", "Controle: Laço", "Barreira: Protego"])
+
+    async def test_controle_oferece_encerrar_so_com_efeitos(self) -> None:
+        self.assertTrue(ControleCombateView(self.cog, 1, self.combate).efeitos.disabled)
+        aplicar_feitico(
+            self.combate, self.ana.identificador, self.ana.identificador, "Protego", perfil(**ESCUDO)
+        )
+        self.assertFalse(ControleCombateView(self.cog, 1, self.combate).efeitos.disabled)
+
+    async def test_janela_externa_tem_o_numero_do_dado(self) -> None:
+        modal = AtaqueExternoModal(
+            self.cog, "x", self.ana.identificador, self.vilao.identificador,
+            tipo="feitico", nome="Raio",
+        )
+        self.assertFalse(modal.natural.required)
+
+
+if __name__ == "__main__":
+    unittest.main()

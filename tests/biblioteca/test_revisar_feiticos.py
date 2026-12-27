@@ -1,0 +1,521 @@
+from __future__ import annotations
+
+import asyncio
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from comandos.biblioteca.revisar_feiticos import (
+    ETAPAS,
+    VIEWS_ETAPAS,
+    AlvoView,
+    DefesaContraView,
+    DuracaoView,
+    EditorFeiticoView,
+    LancamentoView,
+    ReacaoView,
+    SessaoFeitico,
+    TextosModal,
+    TiposFeiticoView,
+    _mensagens_da_thread,
+    classificacao_revisao,
+    embeds_etapa,
+    resumo_perfil,
+    grupos_revisao,
+    sincronizar_feiticos_completos,
+)
+from comandos.biblioteca.executar import criar_embeds_entrada
+from utils.fichas.publicacao_fichas import ErroPublicacaoFicha
+from utils.geral.biblioteca import interpretar_markdown
+from utils.jogo.leitura_feiticos import sugerir_opcoes
+from utils.jogo.feiticos_combate import (
+    alvo_reage,
+    aplicar_perfil,
+    descricao_publica,
+    extrair_perfil,
+    limpar_mecanicas_legadas,
+    normalizar_perfil,
+    pendencias,
+    perfil_vazio,
+    salvar_revisao,
+)
+
+
+FICHA = """# Teste
+
+Categoria:
+Duelos
+
+Ano de desbloqueio:
+3º Ano
+
+Grau de dificuldade:
+Intermediário Ⅲ
+
+Descrição:
+Descrição oficial.
+**2d6+2 de dano ígneo.**
+
+Dificuldade por ano:
+3º Ano: 14+
+"""
+
+
+def perfil_completo():
+    perfil = perfil_vazio()
+    perfil.update(
+        {
+            "estado": "completa",
+            "mira": "Lampejo",
+            "alcance": "Médio",
+            "alvo": "Criatura",
+            "tipo_acao": "Padrão",
+            "ativacao": "Sustentada",
+            "duracao": {"valor": "3", "unidade": "Turno"},
+            "tipos": ["Dano", "Debuff"],
+            "respostas": ["Esquiva", "Contra-feitiço"],
+            "acumulo": "Não acumula",
+            "encerramento": "Termina ao perder a concentração.",
+            "efeitos": [{"tipo": "Debuff", "texto": "O alvo sofre -2 em Reflexo"}],
+            "dano": {
+                "inicial": "2d6+2",
+                "tipo_inicial": "ígneo",
+                "sustentado": "+2",
+                "tipo_sustentado": "elétrico",
+                "frequencia": "turno",
+            },
+        }
+    )
+    return normalizar_perfil(perfil)
+
+
+class PerfilFeiticoCombateTests(unittest.TestCase):
+    def _sessao(self, **mudancas) -> SessaoFeitico:
+        perfil = {**perfil_completo(), **mudancas}
+        return SessaoFeitico(Path("Teste.md"), "Duelos", perfil, "Descrição.")
+
+    def test_resumo_tem_um_cartao_por_etapa_e_cabe_no_discord(self) -> None:
+        sessao = self._sessao(
+            mira="Especial", detalhes_mira="x" * 500, alcance="Especial",
+            detalhes_alcance="x" * 300, alvo="Área", area="x" * 500,
+            detalhes_resposta="x" * 300, encerramento="x" * 800,
+            acumulo="Especial", detalhes_acumulo="x" * 300,
+            contramagia=["Feitiço " + "x" * 60] * 25,
+            efeito_combate={"condicao": "x" * 80, "regra": "x" * 300},
+        )
+        sessao.descricao = "x" * 4000
+        sessao.lido_da_ficha = ("x" * 600,)
+        embeds = resumo_perfil(sessao, "x" * 200)
+        self.assertEqual(len(embeds), 1 + len(ETAPAS))
+        self.assertLessEqual(sum(len(embed) for embed in embeds), 6000)
+        for embed, etapa in zip(embeds[1:], ETAPAS):
+            self.assertEqual(embed.title.removeprefix("✅ "), etapa.titulo)
+
+    def test_cartao_pendente_nao_tem_marca_nem_lista_do_que_falta(self) -> None:
+        sessao = SessaoFeitico(Path("Teste.md"), "Duelos", perfil_vazio(), "Descrição.")
+        embeds = resumo_perfil(sessao)
+        self.assertEqual(embeds[1].title, "Como é lançado")
+        self.assertNotIn("Falta", embeds[1].description)
+        self.assertTrue(embeds[6].title.startswith("✅"))
+
+    def test_etapa_tem_cabecalho_feitico_e_situacao(self) -> None:
+        for etapa in ETAPAS:
+            cabecalho, feitico, situacao = embeds_etapa(self._sessao(), etapa.chave)
+            self.assertIn(etapa.titulo, cabecalho.title)
+            self.assertEqual((feitico.title, feitico.description), ("📖 Teste", "Descrição."))
+            self.assertEqual(
+                [campo.name for campo in situacao.fields], ["Escolhido até agora", "Situação"]
+            )
+            self.assertTrue(situacao.footer.text)
+
+    def test_alvo_pessoal_antigo_vira_individuo(self) -> None:
+        sessao = self._sessao(alvo="Pessoal")
+        sessao.perfil = normalizar_perfil(sessao.perfil)
+        self.assertEqual(sessao.perfil["alvo"], "Indivíduo")
+        view = AlvoView(1, sessao)
+        self.assertEqual([o.value for o in view.alvo.options if o.default], ["Indivíduo"])
+        self.assertNotIn("Pessoal", [opcao.value for opcao in view.alvo.options])
+
+    def test_opcoes_sugeridas_ficam_destacadas(self) -> None:
+        sessao = self._sessao()
+        sessao.sugestoes = sugerir_opcoes("Texto.\n**2d6 de dano ígneo.**")
+        view = DuracaoView(1, sessao)
+        marcadas = [
+            opcao.value for menu in (view.unidade, view.encerramento, view.acumulo)
+            for opcao in menu.options if opcao.emoji
+        ]
+        self.assertEqual(marcadas, ["Instantâneo", "Uso único (instantâneo)"])
+        self.assertTrue(view.unidade.options[0].description.startswith("Sugestão: "))
+        # A sugestão não troca o que a pessoa já escolheu.
+        self.assertEqual([o.value for o in view.unidade.options if o.default], ["Turno"])
+        campos = {campo.name for campo in embeds_etapa(sessao, "duracao")[-1].fields}
+        self.assertIn("✨ Sugestões para esta etapa", campos)
+        campos = {campo.name for campo in embeds_etapa(sessao, "alvo")[-1].fields}
+        self.assertNotIn("✨ Sugestões para esta etapa", campos)
+
+    def _usar(self, acao):
+        """Executa um botão, menu ou janela e devolve o que o Discord receberia."""
+        enviados = []
+
+        async def edit_message(**dados):
+            enviados.append(dados)
+
+        async def send_modal(modal):
+            enviados.append(modal)
+
+        interacao = MagicMock()
+        interacao.response.edit_message = edit_message
+        interacao.response.send_modal = send_modal
+        with patch.object(SessaoFeitico, "salvar_rascunho"):
+            asyncio.run(acao(interacao))
+        (enviado,) = enviados
+        return enviado
+
+    def _escolher(self, seletor, *valores):
+        seletor._values = list(valores)
+        return self._usar(seletor.callback)
+
+    @staticmethod
+    def _rotulos(view) -> list[str]:
+        return [item.label for item in view.children if getattr(item, "label", None)]
+
+    def test_trocar_um_menu_guarda_na_hora_e_mantem_os_outros(self) -> None:
+        for campo, atributo, valor in (
+            ("mira", "mira", "Contato"),
+            ("tipo_acao", "acao", "Reação"),
+            ("ativacao", "ativacao", "Instantânea"),
+        ):
+            with self.subTest(campo=campo):
+                sessao = self._sessao()
+                esperado = {
+                    chave: sessao.perfil[chave] for chave in ("mira", "tipo_acao", "ativacao")
+                }
+                esperado[campo] = valor
+                tela = self._escolher(getattr(LancamentoView(1, sessao), atributo), valor)
+                self.assertEqual({chave: sessao.perfil[chave] for chave in esperado}, esperado)
+                marcadas = [
+                    opcao.value
+                    for opcao in getattr(tela["view"], atributo).options
+                    if opcao.default
+                ]
+                self.assertEqual(marcadas, [valor])
+
+    def test_escolha_que_exige_texto_abre_a_janela_e_guarda(self) -> None:
+        for view, atributo, valor, campo in (
+            (LancamentoView, "mira", "Especial", "detalhes_mira"),
+            (LancamentoView, "ativacao", "Preparada", "gatilho"),
+            (AlvoView, "alcance", "Especial", "detalhes_alcance"),
+            (AlvoView, "alvo", "Área", "area"),
+            (AlvoView, "alvo", "Especial", "detalhes_alvo"),
+            (ReacaoView, "quem", "Outro", "detalhes_quem_reage"),
+            (ReacaoView, "respostas", "Especial", "detalhes_resposta"),
+            (DuracaoView, "encerramento", "Condição específica", "encerramento"),
+            (DuracaoView, "acumulo", "Especial", "detalhes_acumulo"),
+        ):
+            with self.subTest(campo=campo):
+                sessao = self._sessao(
+                    encerramento_tipo="Duração definida", encerramento="Frase pronta."
+                )
+                modal = self._escolher(getattr(view(1, sessao), atributo), valor)
+                self.assertIsInstance(modal, TextosModal)
+                self.assertEqual(list(modal.campos), [campo])
+                self.assertTrue(modal.campos[campo].required)
+                self.assertEqual(len(pendencias(sessao.perfil)), 1)
+
+                modal.campos[campo]._value = " Texto livre. "
+                tela = self._usar(modal.on_submit)
+                self.assertIsInstance(tela["view"], view)
+                self.assertEqual(pendencias(sessao.perfil), [])
+                salvo = extrair_perfil(aplicar_perfil(FICHA, sessao.perfil))
+                self.assertEqual(salvo[campo], "Texto livre.")
+
+    def test_especial_aproveita_condicao_de_encerramento_ja_escrita(self) -> None:
+        sessao = self._sessao(
+            encerramento_tipo="Condição específica",
+            encerramento="Termina quando o objeto é interceptado.",
+        )
+        tela = self._escolher(ReacaoView(1, sessao).respostas, "Contra-feitiço", "Especial")
+        self.assertEqual(pendencias(sessao.perfil), [])
+        self.assertIn("objeto é interceptado", str([embed.to_dict() for embed in tela["embeds"]]))
+
+    def test_quem_observa_pode_reagir_no_lugar_do_alvo(self) -> None:
+        sessao = self._sessao(encerramento_tipo="Duração definida")
+        sessao.descricao = "Discreto.\n**Exige teste de percepção contra CD: 16**"
+        self.assertTrue(alvo_reage(sessao.perfil))
+        tela = self._escolher(ReacaoView(1, sessao).quem, "Quem observa o alvo")
+        self.assertFalse(alvo_reage(sessao.perfil))
+        modal = self._escolher(tela["view"].respostas, "Especial")
+        self.assertEqual(
+            modal.campos["detalhes_resposta"].default, "Exige teste de percepção contra CD: 16"
+        )
+
+    def test_duracao_definida_sem_duracao_fica_pendente(self) -> None:
+        perfil = perfil_completo()
+        perfil.update(ativacao="Instantânea", duracao={}, encerramento_tipo="Duração definida")
+        self.assertIn("duração", pendencias(perfil))
+        perfil["encerramento_tipo"] = "Uso único (instantâneo)"
+        self.assertNotIn("duração", pendencias(perfil))
+
+    def test_etapas_cobrem_todas_as_pendencias(self) -> None:
+        conhecidas = {falta for etapa in ETAPAS for falta in etapa.pendencias}
+        incompletos = [
+            {},
+            {"mira": "Especial", "alcance": "Especial", "alvo": "Especial", "ativacao": "Preparada"},
+            {"alvo": "Área", "respostas": ["Especial"], "acumulo": "Especial", "quem_reage": "Outro"},
+            {"duracao": {"unidade": "Turno"}, "tipos": ["Dano", "Cura", "Proteção"]},
+            {"duracao": {"unidade": "Especial"}, "defesa": {"momento": "Reação"}},
+            {"duracao": {"unidade": "Especial", "especial": "x", "em_combate": "1"}},
+        ]
+        encontradas = {falta for perfil in incompletos for falta in pendencias(perfil)}
+        self.assertEqual(encontradas - conhecidas, set())
+        self.assertEqual(conhecidas - encontradas, set())
+
+    def test_navegacao_percorre_as_etapas_e_volta_ao_resumo(self) -> None:
+        sessao = self._sessao()
+        view = VIEWS_ETAPAS[ETAPAS[0].chave](1, sessao)
+        for etapa in ETAPAS[1:]:
+            view = self._usar(view.proxima)["view"]
+            self.assertEqual(view.chave, etapa.chave)
+        self.assertNotIn("Próxima ▶", self._rotulos(view))
+        self.assertEqual(self._usar(view.anterior)["view"].chave, ETAPAS[-2].chave)
+        self.assertIsInstance(self._usar(view.resumo)["view"], EditorFeiticoView)
+
+    def test_resumo_leva_a_etapa_que_falta_e_so_salva_completo(self) -> None:
+        def salvar_bloqueado(view):
+            return next(i.disabled for i in view.children if getattr(i, "label", "") == "Salvar e próximo")
+
+        incompleta = EditorFeiticoView(1, self._sessao(alcance=""))
+        self.assertTrue(salvar_bloqueado(incompleta))
+        self.assertIsInstance(self._usar(incompleta.continuar)["view"], AlvoView)
+        self.assertFalse(salvar_bloqueado(EditorFeiticoView(1, self._sessao())))
+
+    def test_tipos_mostram_somente_as_mecanicas_escolhidas(self) -> None:
+        rotulos = self._rotulos(TiposFeiticoView(1, self._sessao(tipos=["Dano"])))
+        self.assertIn("Valores de Dano", rotulos)
+        self.assertNotIn("Valores de Cura", rotulos)
+        self.assertNotIn("Efeito no combate", rotulos)
+        rotulos = self._rotulos(TiposFeiticoView(1, self._sessao(tipos=["Controle"])))
+        self.assertIn("Efeito no combate", rotulos)
+
+    def test_etapa_de_defesa_reune_os_contra_feiticos(self) -> None:
+        sessao = self._sessao()
+        sessao.perfil["defesa"]["momento"] = "Reação"
+        rotulos = self._rotulos(DefesaContraView(1, sessao))
+        for esperado in ("Detalhes da defesa", "Feitiços que este anula", "Feitiços que anulam este"):
+            self.assertIn(esperado, rotulos)
+
+    def test_ficha_nova_vem_preenchida_e_ficha_salva_nao_muda(self) -> None:
+        modulo = "comandos.biblioteca.revisar_feiticos."
+        with tempfile.TemporaryDirectory() as pasta:
+            raiz = Path(pasta)
+            ficha = raiz / "Teste.md"
+            ficha.write_text(FICHA, encoding="utf-8")
+            with (
+                patch(modulo + "PASTA_FEITICOS", raiz),
+                patch(modulo + "ARQUIVO_RASCUNHOS", raiz / "rascunhos.json"),
+            ):
+                nova = SessaoFeitico.carregar(ficha, "Duelos")
+                self.assertEqual(nova.perfil["dano"]["inicial"], "2d6+2")
+                self.assertEqual(nova.lido_da_ficha, ("dano 2d6+2 ígneo",))
+                self.assertFalse((raiz / "rascunhos.json").exists())
+
+                perfil = {**perfil_completo(), "tipos": ["Utilidade"], "dano": {}}
+                ficha.write_text(aplicar_perfil(FICHA, perfil), encoding="utf-8")
+                salva = SessaoFeitico.carregar(ficha, "Duelos")
+                self.assertEqual(salva.perfil["dano"]["inicial"], "")
+                self.assertEqual(salva.lido_da_ficha, ())
+
+    def test_selecao_agrupa_por_ano_sem_faixa_alfabetica(self) -> None:
+        with tempfile.TemporaryDirectory() as pasta:
+            raiz = Path(pasta)
+            primeiro = raiz / "Zeta.md"
+            terceiro = raiz / "Alfa.md"
+            primeiro.write_text(FICHA.replace("3º Ano", "1ºAno"), encoding="utf-8")
+            terceiro.write_text(FICHA, encoding="utf-8")
+
+            grupos = grupos_revisao([terceiro, primeiro])
+
+            self.assertEqual(
+                [(tipo, rotulo) for tipo, rotulo, _ in grupos],
+                [("Ano", "1º Ano"), ("Ano", "3º Ano")],
+            )
+            self.assertEqual(grupos[0][2], [primeiro])
+
+    def test_ano_especial_preserva_informacao_da_ficha(self) -> None:
+        with tempfile.TemporaryDirectory() as pasta:
+            arquivo = Path(pasta) / "Especial.md"
+            arquivo.write_text(
+                FICHA.replace("3º Ano", "Aulas de Transfiguração"),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                classificacao_revisao(arquivo),
+                ("Ano", "Aulas de Transfiguração"),
+            )
+
+    def test_sem_ano_usa_vertente_oficial(self) -> None:
+        with tempfile.TemporaryDirectory() as pasta:
+            arquivo = Path(pasta) / "Sombrio.md"
+            arquivo.write_text(
+                FICHA.replace(
+                    "Ano de desbloqueio:\n3º Ano\n\n",
+                    "Vertente:\nMaldições\n\n",
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                classificacao_revisao(arquivo),
+                ("Vertente", "Maldições"),
+            )
+
+    def test_bloco_tecnico_roundtrip_preserva_campos_da_ficha(self) -> None:
+        conteudo = aplicar_perfil(FICHA, perfil_completo())
+        perfil = extrair_perfil(conteudo)
+        entrada = interpretar_markdown(conteudo)
+
+        self.assertEqual(perfil["mira"], "Lampejo")
+        self.assertEqual(entrada.titulo, "Teste")
+        self.assertEqual(entrada.campos["Categoria"], "Duelos")
+        self.assertNotIn("GRIMORY_COMBATE", entrada.descricao)
+
+    def test_publicacao_e_compacta_e_dano_fica_na_mesma_linha(self) -> None:
+        texto = descricao_publica("Descrição oficial.", perfil_completo())
+        self.assertEqual(texto.splitlines()[0], "**Descrição oficial.**")
+        self.assertEqual(texto.splitlines()[1], "`Tipo de Feitiço: Lampejo.`")
+        self.assertNotIn("\n\n", texto)
+        self.assertIn("`Alcance: Médio.`", texto)
+        self.assertIn("`Alvo: Criatura.`", texto)
+        self.assertIn(
+            "`2d6+2 de dano ígneo, +2 de dano elétrico por turno sustentado.`",
+            texto,
+        )
+
+    def test_sustentado_exige_vontade_na_mesma_cd(self) -> None:
+        concentracao = perfil_completo()["concentracao"]
+        self.assertTrue(concentracao["exigida"])
+        self.assertEqual(concentracao["pericia"], "Vontade")
+        self.assertEqual(concentracao["cd"], "Mesma CD do feitiço")
+
+    def test_preparada_exige_gatilho(self) -> None:
+        perfil = perfil_completo()
+        perfil["ativacao"] = "Preparada"
+        perfil["gatilho"] = ""
+        self.assertIn("gatilho da magia preparada", pendencias(perfil))
+        perfil["gatilho"] = "Quando alguém atravessar a barreira."
+        self.assertNotIn("gatilho da magia preparada", pendencias(perfil))
+
+    def test_migracao_preserva_alcance_alvo_e_area_legados(self) -> None:
+        perfil = normalizar_perfil(
+            {
+                "mira": "Vínculo de sangue",
+                "alcance": "Até o fim do castelo",
+                "alvo": "",
+                "area": "Círculo de 6 metros",
+            }
+        )
+        self.assertEqual(perfil["versao"], 2)
+        self.assertEqual(perfil["mira"], "Especial")
+        self.assertEqual(perfil["detalhes_mira"], "Vínculo de sangue")
+        self.assertEqual(perfil["alcance"], "Especial")
+        self.assertEqual(perfil["detalhes_alcance"], "Até o fim do castelo")
+        self.assertEqual(perfil["alvo"], "Área")
+        self.assertEqual(perfil["area"], "Círculo de 6 metros")
+
+    def test_area_e_condicoes_especiais_geram_pendencias_proprias(self) -> None:
+        perfil = perfil_completo()
+        perfil.update({"mira": "Especial", "detalhes_mira": "", "alvo": "Área", "area": ""})
+        faltas = pendencias(perfil)
+        self.assertIn("condição especial da manifestação", faltas)
+        self.assertIn("dimensões e afetados da área", faltas)
+        perfil["detalhes_mira"] = "Exige conhecer o nome verdadeiro."
+        perfil["area"] = "Círculo de 6 metros; afeta todos dentro dele."
+        faltas = pendencias(perfil)
+        self.assertNotIn("condição especial da manifestação", faltas)
+        self.assertNotIn("dimensões e afetados da área", faltas)
+
+    def test_salvar_revisao_remove_mecanica_legada_e_mantem_backup_possivel(self) -> None:
+        with tempfile.TemporaryDirectory() as pasta:
+            caminho = Path(pasta) / "Teste.md"
+            caminho.write_text(FICHA, encoding="utf-8")
+            descricao = limpar_mecanicas_legadas(
+                interpretar_markdown(FICHA).descricao
+            )
+            salvar_revisao(caminho, perfil_completo(), descricao)
+            salvo = caminho.read_text(encoding="utf-8")
+            self.assertNotIn("**2d6+2 de dano ígneo.**", salvo)
+            self.assertEqual(interpretar_markdown(salvo).descricao, "Descrição oficial.")
+
+    def test_executar_renderiza_perfil_sem_expor_bloco_tecnico(self) -> None:
+        entrada = interpretar_markdown(aplicar_perfil(FICHA, perfil_completo()))
+        entrada.descricao = limpar_mecanicas_legadas(entrada.descricao)
+        embeds = criar_embeds_entrada(entrada, "feitico", "Teste")
+        self.assertTrue(embeds[0].description.startswith("**Descrição oficial.**\n`Tipo de Feitiço: Lampejo.`"))
+        self.assertNotIn("GRIMORY_COMBATE", embeds[0].description)
+
+    def test_sincronizacao_em_lote_le_cada_thread_uma_unica_vez(self) -> None:
+        class Canal:
+            leituras = 0
+
+            async def history(self, limit=None):
+                Canal.leituras += 1
+                for numero in (2, 1):
+                    yield numero
+
+        async def percorrer(historicos):
+            canal = Canal()
+            return [
+                [item async for item in _mensagens_da_thread(canal, 10, historicos)]
+                for _ in range(3)
+            ]
+
+        self.assertEqual(asyncio.run(percorrer({})), [[2, 1]] * 3)
+        self.assertEqual(Canal.leituras, 1)
+        self.assertEqual(asyncio.run(percorrer(None)), [[2, 1]] * 3)
+        self.assertEqual(Canal.leituras, 4)
+
+    def test_inicio_so_reenvia_feitico_que_mudou(self) -> None:
+        modulo = "comandos.biblioteca.revisar_feiticos."
+
+        class Canal:
+            leituras = 0
+
+            async def history(self, limit=None):
+                Canal.leituras += 1
+                yield MagicMock(id=7, embeds=[MagicMock(title="Teste")], content="")
+
+        with tempfile.TemporaryDirectory() as pasta:
+            raiz = Path(pasta)
+            ficha = raiz / "feitiços" / "Duelos" / "Teste.md"
+            ficha.parent.mkdir(parents=True)
+            perfil = {**perfil_completo(), "estado": "completa"}
+            ficha.write_text(aplicar_perfil(FICHA, perfil), encoding="utf-8")
+            cliente = MagicMock()
+            cliente.get_channel.return_value = Canal()
+            publicar = AsyncMock()
+
+            def ligar_bot():
+                return asyncio.run(sincronizar_feiticos_completos(cliente))
+
+            with (
+                patch(modulo + "PASTA_FEITICOS", raiz / "feitiços"),
+                patch(modulo + "ARQUIVO_PUBLICADOS", raiz / "publicados.json"),
+                patch(modulo + "arquivos_categoria", return_value=[ficha]),
+                patch(modulo + "destino_revisao", return_value=(10, "Duelos")),
+                patch(modulo + "publicar_ou_atualizar_ficha", publicar),
+            ):
+                self.assertEqual(ligar_bot(), ["Teste"])
+                self.assertEqual(ligar_bot(), [])
+                self.assertEqual(publicar.await_count, 1)
+                self.assertEqual(Canal.leituras, 1)
+
+                salvar_revisao(ficha, perfil, "Descrição nova.")
+                publicar.side_effect = ErroPublicacaoFicha("fora do ar")
+                self.assertEqual(ligar_bot(), [])
+                publicar.side_effect = None
+                self.assertEqual(ligar_bot(), ["Teste"])
+                self.assertEqual(ligar_bot(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

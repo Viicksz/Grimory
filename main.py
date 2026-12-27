@@ -5,30 +5,30 @@ import discord
 from discord.ext import commands
 from dotenv import load_dotenv
 
-from comandos.adicionar import Adicionar
-from comandos.ajuda import Ajuda
-from comandos.combate import CombateCog
-from comandos.dados import Dados
-from comandos.executar import Executar
-from comandos.editar import Editar
-from comandos.ficha import Ficha
-from comandos.gringots import Gringots
-from comandos.habilidades import Habilidades
-from comandos.interagir import Interagir
-from comandos.inventario import Inventario
-from comandos.movimentacoes_taca import MovimentacoesTaca
-from comandos.narrativa import Narrativa
-from comandos.passagem_ano import PassagemAno
-from comandos.preparar import Preparar
-from comandos.quadribol import Quadribol
-from comandos.remover import Remover
-from comandos.revisar_feiticos import (
+from comandos.biblioteca.adicionar import Adicionar
+from comandos.geral.ajuda import Ajuda
+from comandos.jogo.combate import CombateCog
+from comandos.geral.dados import Dados
+from comandos.biblioteca.executar import Executar
+from comandos.biblioteca.editar import Editar
+from comandos.fichas.ficha import Ficha
+from comandos.fichas.gringots import Gringots
+from comandos.biblioteca.habilidades import Habilidades
+from comandos.biblioteca.interagir import Interagir
+from comandos.fichas.inventario import Inventario
+from comandos.hogwarts.movimentacoes_taca import MovimentacoesTaca
+from comandos.hogwarts.narrativa import Narrativa
+from comandos.fichas.passagem_ano import PassagemAno
+from comandos.biblioteca.preparar import Preparar
+from comandos.jogo.quadribol import Quadribol
+from comandos.biblioteca.remover import Remover
+from comandos.biblioteca.revisar_feiticos import (
     RevisarFeiticos,
     reconciliar_vinculos_contrafeitico,
     sincronizar_feiticos_completos,
 )
-from comandos.taca import TacaDasCasas
-from comandos.xp import XP
+from comandos.hogwarts.taca import TacaDasCasas
+from comandos.fichas.xp import XP
 
 
 load_dotenv(encoding="utf-8-sig")
@@ -48,16 +48,23 @@ _COMANDOS_SINCRONIZADOS = False
 @bot.event
 async def on_ready():
     global _COMANDOS_SINCRONIZADOS
-    if not _COMANDOS_SINCRONIZADOS:
-        await bot.tree.sync()
-        vinculos_atualizados = reconciliar_vinculos_contrafeitico()
-        if vinculos_atualizados:
-            print(f"Relações de contra-feitiço sincronizadas: {vinculos_atualizados}")
-        atualizados = await sincronizar_feiticos_completos(bot)
-        if atualizados:
-            print(f"Fichas de feitiços atualizadas nas threads: {len(atualizados)}")
-        _COMANDOS_SINCRONIZADOS = True
+    # O aviso vem primeiro: o bot já responde enquanto as conferências rodam.
     print(f"{bot.user} esta online. Pasta: {os.getcwd()}")
+    if _COMANDOS_SINCRONIZADOS:
+        return
+    # Marcado antes de começar, para uma reconexão não repetir o trabalho.
+    _COMANDOS_SINCRONIZADOS = True
+    try:
+        await bot.tree.sync()
+    except Exception:
+        _COMANDOS_SINCRONIZADOS = False
+        raise
+    vinculos_atualizados = reconciliar_vinculos_contrafeitico()
+    if vinculos_atualizados:
+        print(f"Relações de contra-feitiço sincronizadas: {vinculos_atualizados}")
+    atualizados = await sincronizar_feiticos_completos(bot)
+    if atualizados:
+        print(f"Fichas de feitiços atualizadas nas threads: {len(atualizados)}")
 
 
 async def main():

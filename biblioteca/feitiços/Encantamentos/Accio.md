@@ -11,7 +11,10 @@
   "gatilho": "",
   "duracao": {
     "valor": "",
-    "unidade": "Instantâneo"
+    "unidade": "Instantâneo",
+    "especial": "",
+    "fora_combate": "",
+    "em_combate": ""
   },
   "alcance": "Especial",
   "detalhes_alcance": "Infinito, quanto maior a distância mais complexo o feitiço",
@@ -19,13 +22,19 @@
   "detalhes_alvo": "",
   "area": "",
   "tipos": [
-    "Utilidade"
+    "Utilidade",
+    "Contra-feitiço"
   ],
   "respostas": [
-    "Nenhuma"
+    "Especial",
+    "Contra-feitiço"
   ],
   "acumulo": "Substitui o anterior",
-  "encerramento": "Assim que o objeto for interceptado pelo conjurador, ou até que o mesmo perca a concentração.",
+  "encerramento": "O efeito persiste até que o objeto seja interceptado pelo conjurador, tenha sua trajetória interrompida por outro feitiço ou o conjurador perca a concentração.",
+  "encerramento_tipo": "Condição específica",
+  "contramagia": [
+    "Accio"
+  ],
   "concentracao": {
     "exigida": true,
     "pericia": "Vontade",
@@ -56,15 +65,22 @@
     "propriedades": []
   },
   "contra_feitico": {
-    "habilitado": false,
-    "momento": "",
-    "feiticos": [],
+    "habilitado": true,
+    "momento": "Reação imediata",
+    "feiticos": [
+      "Accio"
+    ],
+    "tipo_automatico": true,
     "propriedades": [],
     "resultado": ""
   },
-  "revisado_em": "2026-09-05T12:40:54"
+  "revisado_em": "2026-11-04T12:01:16"
 }
 GRIMORY_COMBATE -->
+
+
+
+
 
 Categoria:
 Encantamentos
