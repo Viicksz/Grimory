@@ -32,8 +32,9 @@ from utils.jogo.leitura_feiticos import sugerir_opcoes
 from utils.jogo.feiticos_combate import (
     alvo_reage,
     aplicar_perfil,
-    LINHA_DIVISORIA,
+    TITULO_PROPRIEDADES,
     descricao_publica,
+    propriedades_magicas,
     separar_regras,
     extrair_perfil,
     limpar_mecanicas_legadas,
@@ -384,24 +385,26 @@ class PerfilFeiticoCombateTests(unittest.TestCase):
     def test_publicacao_e_compacta_e_dano_fica_na_mesma_linha(self) -> None:
         texto = descricao_publica("Descrição oficial.", perfil_completo())
         self.assertEqual(texto.splitlines()[0], "Descrição oficial.")
-        linhas = texto.splitlines()
-        self.assertEqual(linhas[linhas.index(LINHA_DIVISORIA) + 1], "`Tipo de Feitiço: Lampejo.`")
         self.assertNotIn("\n\n", texto)
-        self.assertIn("`Alcance: Médio.`", texto)
-        self.assertIn("`Alvo: Criatura.`", texto)
+        propriedades = propriedades_magicas(perfil_completo())[0].splitlines()
+        self.assertEqual(propriedades[0], "`Tipo de Feitiço: Lampejo.`")
+        self.assertIn("`Alcance: Médio.`", propriedades)
+        self.assertIn("`Alvo: Criatura.`", propriedades)
         self.assertIn(
             "**2d6+2 de dano ígneo, +2 de dano elétrico por turno sustentado.**",
             texto,
         )
 
-    def test_o_que_o_feitico_faz_vem_antes_da_linha_e_das_regras_gerais(self) -> None:
+    def test_o_que_o_feitico_faz_fica_fora_das_propriedades(self) -> None:
         perfil = perfil_completo()
         perfil["efeito_combate"] = {"condicao": "Cego", "regra": "-1d4 em Pontaria."}
         perfil["cura"]["formula"] = "1d4+Med de Cura"
         perfil["protecao"]["pv"] = "4"
-        antes, depois = descricao_publica("Descrição.", perfil, "Teste").split(LINHA_DIVISORIA)
+        antes = descricao_publica("Descrição.", perfil)
+        depois = "\n".join(propriedades_magicas(perfil, "Teste"))
         ordem = [antes.index(t) for t in ("Descrição.", "-1d4 em Pontaria.", "1d4+Med", "PV: 4.", "2d6+2 de dano")]
         self.assertEqual(ordem, sorted(ordem))
+        self.assertNotIn("Alcance", antes)
         self.assertIn("Alcance: Médio.", depois)
         self.assertIn("Contra-feitiço de Teste", depois)
 
@@ -417,7 +420,7 @@ class PerfilFeiticoCombateTests(unittest.TestCase):
         perfil["efeito_combate"] = {"condicao": "Desarmado", "regra": ""}
         frase = "Em caso de falha, é desarmado e ainda recebe 1d4+3 de dano concussivo."
         texto = descricao_publica(f"**Azaração**\nNarração.\n**{frase}**", perfil)
-        self.assertTrue(texto.startswith(f"***Azaração***\nNarração.\n**{frase}**\n{LINHA_DIVISORIA}"))
+        self.assertEqual(texto, f"***Azaração***\nNarração.\n**{frase}**")
         self.assertNotIn("Efeito:", texto)
         self.assertEqual(texto.count("1d4+3"), 1)
 
@@ -432,8 +435,17 @@ class PerfilFeiticoCombateTests(unittest.TestCase):
         self.assertEqual(narracao, "Abertura.\n**Riscos**\nPode falhar.")
         self.assertEqual(regras, ["Causa 1d4."])
 
-    def test_sem_perfil_nao_ha_linha_divisoria(self) -> None:
-        self.assertNotIn(LINHA_DIVISORIA, descricao_publica("Só a descrição.", None))
+    def test_sem_perfil_nao_ha_propriedades(self) -> None:
+        self.assertEqual(descricao_publica("Só a descrição.", None), "Só a descrição.")
+        self.assertEqual(propriedades_magicas(None), [])
+
+    def test_propriedades_longas_respeitam_o_limite_do_campo(self) -> None:
+        perfil = perfil_completo()
+        perfil["contramagia"] = [f"Feitiço {numero}" for numero in range(60)]
+        perfil["detalhes_alcance"] = "a" * 500
+        valores = propriedades_magicas(perfil, "Teste")
+        self.assertGreater(len(valores), 1)
+        self.assertTrue(all(len(valor) <= 1024 for valor in valores))
 
     def test_sustentado_exige_vontade_na_mesma_cd(self) -> None:
         concentracao = perfil_completo()["concentracao"]
@@ -495,7 +507,9 @@ class PerfilFeiticoCombateTests(unittest.TestCase):
         entrada.descricao = limpar_mecanicas_legadas(entrada.descricao)
         embeds = criar_embeds_entrada(entrada, "feitico", "Teste")
         self.assertTrue(embeds[0].description.startswith("Descrição oficial.\n"))
-        self.assertIn(f"{LINHA_DIVISORIA}\n`Tipo de Feitiço: Lampejo.`", embeds[0].description)
+        self.assertNotIn("Tipo de Feitiço", embeds[0].description)
+        self.assertEqual(embeds[0].fields[0].name, TITULO_PROPRIEDADES)
+        self.assertTrue(embeds[0].fields[0].value.startswith("`Tipo de Feitiço: Lampejo.`"))
         self.assertNotIn("GRIMORY_COMBATE", embeds[0].description)
 
     def test_sincronizacao_em_lote_le_cada_thread_uma_unica_vez(self) -> None:

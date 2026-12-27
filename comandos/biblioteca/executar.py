@@ -12,7 +12,11 @@ from utils.geral.biblioteca import (
     interpretar_markdown,
     normalizar_rotulo,
 )
-from utils.jogo.feiticos_combate import descricao_publica
+from utils.jogo.feiticos_combate import (
+    TITULO_PROPRIEDADES,
+    descricao_publica,
+    propriedades_magicas,
+)
 from utils.fichas.publicacao_fichas import ErroPublicacaoFicha, carregar_destinos_fichas
 
 
@@ -297,13 +301,9 @@ def criar_embeds_entrada(
         return [embed]
 
     descricao_renderizada = (
-        descricao_publica(
-            entrada.descricao,
-            entrada.perfil_combate,
-            nome,
-        )
-        if not eh_runa and not eh_bindruna
-        else entrada.descricao
+        entrada.descricao
+        if eh_runa
+        else descricao_publica(entrada.descricao, entrada.perfil_combate)
     )
     descricoes = dividir_descricao_em_embeds(descricao_renderizada)
     titulo_primeiro_embed = entrada.titulo or nome
@@ -330,6 +330,14 @@ def criar_embeds_entrada(
     if eh_ritualistica:
         embed_campos = discord.Embed(color=cor)
         embeds.append(embed_campos)
+
+    if not eh_runa:
+        for indice, valor in enumerate(propriedades_magicas(entrada.perfil_combate, nome)):
+            embeds[-1].add_field(
+                name=TITULO_PROPRIEDADES if indice == 0 else "\u200b",
+                value=valor,
+                inline=False,
+            )
 
     for rotulo, (nome_campo, inline) in rotulos_visiveis.items():
         valor = campos_por_rotulo.get(rotulo)

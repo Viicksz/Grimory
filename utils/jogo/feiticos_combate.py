@@ -52,8 +52,9 @@ QUEM_REAGE = (
     "Quem interage com o alvo",
     "Outro",
 )
-# Separa, na ficha publicada, o que o feitiço faz das regras gerais.
-LINHA_DIVISORIA = "════◄•• **Propriedades Mágicas** ••►════"
+# Campo da ficha publicada que reúne as regras gerais do feitiço.
+TITULO_PROPRIEDADES = "Propriedades Mágicas:"
+LIMITE_VALOR_CAMPO = 1024
 ACUMULOS = ("Não acumula", "Acumula", "Substitui o anterior", "Especial")
 
 
@@ -514,21 +515,29 @@ def linhas_gerais(
     return linhas
 
 
-def descricao_publica(
-    descricao: str,
+def descricao_publica(descricao: str, perfil: dict[str, Any] | None) -> str:
+    """Junta a narração e o que o feitiço faz, que aparece em negrito."""
+    narracao, regras = separar_regras(descricao)
+    partes = [narracao] if narracao else []
+    partes.extend(f"**{linha}**" for linha in linhas_do_feitico(perfil, regras, descricao))
+    return "\n".join(partes)
+
+
+def propriedades_magicas(
     perfil: dict[str, Any] | None,
     nome_feitico: str = "",
-) -> str:
-    """Junta a descrição e o que o feitiço faz; as regras gerais ficam abaixo da linha."""
-    narracao, regras = separar_regras(descricao)
-    partes = []
-    if narracao:
-        partes.append(narracao)
-    partes.extend(f"**{linha}**" for linha in linhas_do_feitico(perfil, regras, descricao))
-    gerais = [f"`{linha}`" for linha in linhas_gerais(perfil, nome_feitico)]
-    if partes and gerais:
-        partes.append(LINHA_DIVISORIA)
-    return "\n".join(partes + gerais)
+) -> list[str]:
+    """Texto do campo "Propriedades Mágicas", dividido se passar do limite do Discord."""
+    valores: list[str] = []
+    for linha in linhas_gerais(perfil, nome_feitico):
+        if len(linha) > LIMITE_VALOR_CAMPO - 2:
+            linha = f"{linha[:LIMITE_VALOR_CAMPO - 3]}…"
+        texto = f"`{linha}`"
+        if valores and len(valores[-1]) + len(texto) + 1 <= LIMITE_VALOR_CAMPO:
+            valores[-1] += f"\n{texto}"
+        else:
+            valores.append(texto)
+    return valores
 
 
 def encerramento_proprio(perfil: dict[str, Any]) -> bool:
