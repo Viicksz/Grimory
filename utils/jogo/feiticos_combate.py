@@ -53,7 +53,7 @@ QUEM_REAGE = (
     "Outro",
 )
 # Separa, na ficha publicada, o que o feitiço faz das regras gerais.
-LINHA_DIVISORIA = "─" * 24
+LINHA_DIVISORIA = "════◄•• **Propriedades Mágicas** ••►════"
 ACUMULOS = ("Não acumula", "Acumula", "Substitui o anterior", "Especial")
 
 
