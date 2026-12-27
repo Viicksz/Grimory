@@ -34,6 +34,7 @@ from utils.jogo.feiticos_combate import (
     aplicar_perfil,
     LINHA_DIVISORIA,
     descricao_publica,
+    separar_regras,
     extrair_perfil,
     limpar_mecanicas_legadas,
     normalizar_perfil,
@@ -382,14 +383,14 @@ class PerfilFeiticoCombateTests(unittest.TestCase):
 
     def test_publicacao_e_compacta_e_dano_fica_na_mesma_linha(self) -> None:
         texto = descricao_publica("Descrição oficial.", perfil_completo())
-        self.assertEqual(texto.splitlines()[0], "**Descrição oficial.**")
+        self.assertEqual(texto.splitlines()[0], "Descrição oficial.")
         linhas = texto.splitlines()
         self.assertEqual(linhas[linhas.index(LINHA_DIVISORIA) + 1], "`Tipo de Feitiço: Lampejo.`")
         self.assertNotIn("\n\n", texto)
         self.assertIn("`Alcance: Médio.`", texto)
         self.assertIn("`Alvo: Criatura.`", texto)
         self.assertIn(
-            "`2d6+2 de dano ígneo, +2 de dano elétrico por turno sustentado.`",
+            "**2d6+2 de dano ígneo, +2 de dano elétrico por turno sustentado.**",
             texto,
         )
 
@@ -416,9 +417,20 @@ class PerfilFeiticoCombateTests(unittest.TestCase):
         perfil["efeito_combate"] = {"condicao": "Desarmado", "regra": ""}
         frase = "Em caso de falha, é desarmado e ainda recebe 1d4+3 de dano concussivo."
         texto = descricao_publica(f"**Azaração**\nNarração.\n**{frase}**", perfil)
-        self.assertTrue(texto.startswith(f"***Azaração*\nNarração.**\n`{frase}`\n{LINHA_DIVISORIA}"))
+        self.assertTrue(texto.startswith(f"***Azaração***\nNarração.\n**{frase}**\n{LINHA_DIVISORIA}"))
         self.assertNotIn("Efeito:", texto)
         self.assertEqual(texto.count("1d4+3"), 1)
+
+    def test_subtitulo_fica_em_negrito_e_italico(self) -> None:
+        for marca in ("*", "**", "***"):
+            with self.subTest(marca=marca):
+                texto = descricao_publica(f"{marca}Medibruxaria{marca}\nNarração.", None)
+                self.assertEqual(texto, "***Medibruxaria***\nNarração.")
+
+    def test_titulo_no_meio_da_descricao_continua_na_narracao(self) -> None:
+        narracao, regras = separar_regras("Abertura.\n**Riscos**\nPode falhar.\n**Causa 1d4.**")
+        self.assertEqual(narracao, "Abertura.\n**Riscos**\nPode falhar.")
+        self.assertEqual(regras, ["Causa 1d4."])
 
     def test_sem_perfil_nao_ha_linha_divisoria(self) -> None:
         self.assertNotIn(LINHA_DIVISORIA, descricao_publica("Só a descrição.", None))
@@ -482,7 +494,7 @@ class PerfilFeiticoCombateTests(unittest.TestCase):
         entrada = interpretar_markdown(aplicar_perfil(FICHA, perfil_completo()))
         entrada.descricao = limpar_mecanicas_legadas(entrada.descricao)
         embeds = criar_embeds_entrada(entrada, "feitico", "Teste")
-        self.assertTrue(embeds[0].description.startswith("**Descrição oficial.**\n"))
+        self.assertTrue(embeds[0].description.startswith("Descrição oficial.\n"))
         self.assertIn(f"{LINHA_DIVISORIA}\n`Tipo de Feitiço: Lampejo.`", embeds[0].description)
         self.assertNotIn("GRIMORY_COMBATE", embeds[0].description)
 

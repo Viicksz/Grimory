@@ -366,17 +366,25 @@ def texto_simples(texto: str) -> str:
 
 
 def separar_regras(descricao: str) -> tuple[str, list[str]]:
-    """Separa a narração das frases de regra, que nas fichas ficam em negrito."""
+    """Separa a narração das frases de regra, que nas fichas ficam em negrito.
+
+    O subtítulo do topo, como "Medibruxaria", volta em negrito com itálico.
+    """
     narracao: list[str] = []
     regras: list[str] = []
-    for linha in descricao.strip().splitlines():
-        texto = linha.strip()
+    linhas = [linha.strip() for linha in descricao.strip().splitlines()]
+    for indice, texto in enumerate(linhas):
         negrito = re.fullmatch(r"\*\*(.+)\*\*", texto)
-        if negrito is None:
-            narracao.append(linha)
-        elif not narracao and not texto.rstrip("*").endswith("."):
-            # Classificação no topo da ficha, como "Azaração" ou "Medibruxaria".
-            narracao.append(f"*{negrito.group(1)}*")
+        frase = texto.rstrip("*_").endswith(".")
+        subtitulo = re.fullmatch(r"([*_]+)([^*_]+)\1", texto)
+        if subtitulo and not frase and not any(narracao):
+            narracao.append(f"***{subtitulo.group(2).strip()}***")
+            continue
+        titulo_no_meio = not frase and any(
+            linha and not linha.startswith("**") for linha in linhas[indice + 1:]
+        )
+        if negrito is None or titulo_no_meio:
+            narracao.append(texto)
         else:
             regras.append(re.sub(r"\*\*|__|`", "", negrito.group(1)).strip())
     return "\n".join(narracao).strip(), regras
@@ -515,8 +523,8 @@ def descricao_publica(
     narracao, regras = separar_regras(descricao)
     partes = []
     if narracao:
-        partes.append(f"**{narracao}**")
-    partes.extend(f"`{linha}`" for linha in linhas_do_feitico(perfil, regras, descricao))
+        partes.append(narracao)
+    partes.extend(f"**{linha}**" for linha in linhas_do_feitico(perfil, regras, descricao))
     gerais = [f"`{linha}`" for linha in linhas_gerais(perfil, nome_feitico)]
     if partes and gerais:
         partes.append(LINHA_DIVISORIA)

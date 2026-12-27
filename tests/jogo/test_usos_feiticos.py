@@ -99,7 +99,7 @@ class EntradaDoUsoTests(unittest.TestCase):
     def test_ficha_publicada_mostra_o_uso_uma_vez(self) -> None:
         texto = descricao_publica(f"Luz verde.\n**{OFENSIVO}**", verdimillious())
         self.assertEqual(texto.count("4d8+6"), 1)
-        self.assertIn(f"`CD 14: {REVELAR}`", texto)
+        self.assertIn(f"**CD 14: {REVELAR}**", texto)
 
     def test_valores_nao_sao_cobrados_quando_ha_usos(self) -> None:
         self.assertNotIn("dano", pendencias({"tipos": ["Dano"], "usos": ler_usos(UEDIOSI)}))
