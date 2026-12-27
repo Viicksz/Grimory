@@ -41,6 +41,8 @@ Exemplo: o combate tem as telas em `comandos/jogo/combate.py`, as regras em `uti
 - Não mude os nomes das pastas dentro de `biblioteca/`: o bot procura os dados por esses nomes.
 - Os arquivos `.env` guardam as senhas do bot. Nunca envie nem publique esses arquivos.
 - `biblioteca/` não vai para o GitHub. A versão que vale é a da Discloud: baixe backups de lá com frequência.
+- Todo dia, a partir das 4h, o bot da Discloud envia uma cópia dos textos da `biblioteca/` para o canal privado de backup. As imagens não vão nessa cópia: use o botão Backup do painel da Discloud.
+- Para restaurar essa cópia, envie o `.zip` na tela Commit da Discloud. Ele troca os textos atuais pelos do dia da cópia.
 - O histórico do GitHub ainda tem dados antigos dos jogadores. Mantenha o repositório privado.
 
 ## Instalar em outro computador

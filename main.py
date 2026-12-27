@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 
 from comandos.biblioteca.adicionar import Adicionar
 from comandos.geral.ajuda import Ajuda
+from comandos.geral.backup import Backup
 from comandos.jogo.combate import CombateCog
 from comandos.geral.dados import Dados
 from comandos.biblioteca.executar import Executar
@@ -76,6 +77,7 @@ async def main():
     async with bot:
         await bot.add_cog(Adicionar(bot))
         await bot.add_cog(Ajuda(bot))
+        await bot.add_cog(Backup(bot))
         await bot.add_cog(CombateCog(bot))
         await bot.add_cog(Dados(bot))
         await bot.add_cog(Executar(bot))
