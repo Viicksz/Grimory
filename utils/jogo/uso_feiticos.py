@@ -18,6 +18,7 @@ from utils.jogo.combate import (
     rolar_valor,
 )
 from utils.jogo.leitura_feiticos import ler_mecanicas
+from utils.jogo.usos_feiticos import nome_base
 
 TIPOS_FAVORAVEIS = {"Cura", "Proteção", "Buff"}
 TIPOS_HOSTIS = {"Dano", "Debuff", "Controle"}
@@ -31,7 +32,7 @@ def perfil_de_combate(entrada: Any) -> tuple[dict[str, Any], bool]:
     """
     perfil = getattr(entrada, "perfil_combate", None)
     if perfil:
-        return perfil, True
+        return perfil, perfil.get("estado") != "lido"
     return ler_mecanicas(entrada.descricao)[0], False
 
 
@@ -268,7 +269,11 @@ def sugerir_feiticos(
         notas = [(nota(item) * item.chance, item) for item in candidatos]
         notas = [par for par in notas if par[0] > 0]
         notas.sort(key=lambda par: (-par[0], par[1].nome.casefold()))
-        return [item for _, item in notas[:limite]]
+        # De um feitiço com vários usos, só o melhor uso entra na lista.
+        por_feitico: dict[str, CandidatoFeitico] = {}
+        for _, item in notas:
+            por_feitico.setdefault(nome_base(item.nome), item)
+        return list(por_feitico.values())[:limite]
 
     def chance(item: CandidatoFeitico) -> str:
         return f"{round(item.chance * 100)}% de chance"

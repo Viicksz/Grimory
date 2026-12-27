@@ -85,6 +85,8 @@ class ParticipanteCombate:
     recargas: dict[str, int] = field(default_factory=dict)
     # Barreiras, condições e valores por rodada deixados por feitiços.
     efeitos: list[dict] = field(default_factory=list)
+    # Ligada pela habilidade Magia Não-Verbal; vale para um feitiço.
+    magia_nao_verbal: bool = False
 
     @property
     def vivo(self) -> bool:
@@ -291,6 +293,7 @@ def reiniciar_acoes(participante: ParticipanteCombate) -> None:
     participante.acao_padrao_usada = False
     participante.acao_movimento_usada = False
     participante.acao_livre_usada = False
+    participante.magia_nao_verbal = False
     participante.recargas = {
         nome: rodadas - 1
         for nome, rodadas in participante.recargas.items()
@@ -388,6 +391,8 @@ def ativar_habilidade_combate(
     tipo = tipo_acao_descricao(descricao)
     consumo = consumir_acao(participante, tipo)
     participante.ph_atual -= custo
+    if normalizar_rotulo(nome) == normalizar_rotulo("Magia Não-Verbal"):
+        participante.magia_nao_verbal = True
     combate.eventos.append(
         EventoCombate(
             tipo="habilidade",

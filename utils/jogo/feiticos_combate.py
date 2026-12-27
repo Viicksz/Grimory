@@ -52,6 +52,8 @@ QUEM_REAGE = (
     "Quem interage com o alvo",
     "Outro",
 )
+# Separa, na ficha publicada, o que o feitiço faz das regras gerais.
+LINHA_DIVISORIA = "─" * 24
 ACUMULOS = ("Não acumula", "Acumula", "Substitui o anterior", "Especial")
 
 
@@ -96,6 +98,7 @@ def perfil_vazio() -> dict[str, Any]:
         },
         "cura": {"formula": "", "recurso": "", "frequencia": "", "continua": "", "rodadas": ""},
         "efeito_combate": {"condicao": "", "regra": ""},
+        "usos": [],
         "defesa": {
             "momento": "Não é defesa",
             "ajuste_cd_reacao": 0,
@@ -131,6 +134,12 @@ def normalizar_perfil(dados: dict[str, Any] | None) -> dict[str, Any]:
     elif not isinstance(tipos, (list, tuple, set)):
         tipos = []
     perfil["tipos"] = [tipo for tipo in tipos if tipo != "Contra-feitiço"]
+    usos = perfil.get("usos")
+    perfil["usos"] = [
+        {campo: str(uso.get(campo, "")).strip() for campo in ("nome", "cd", "texto")}
+        for uso in (usos if isinstance(usos, list) else [])
+        if isinstance(uso, dict) and uso.get("nome") and uso.get("texto")
+    ]
     contramagias = perfil.get("contramagia", [])
     if isinstance(contramagias, str):
         contramagias = [contramagias] if contramagias.strip() else []
@@ -261,9 +270,10 @@ PADRAO_MECANICA_LEGADA = re.compile(
     r"(?:Rea[cç][aã]o)|"
     r"(?:Instant[aâ]neo)|"
     r"(?:Dura[cç][aã]o\b.*)|"
-    r"(?:.*\b\d*d\d+(?:\s*[+\-]\s*[^ ]+)?\s+de\s+(?:dano|cura).*)|"
-    r"(?:.*\bdano\b.*por\s+(?:turno|rodada).*)|"
-    r"(?:quando\s+conjurado\s+como\s+rea[cç][aã]o.*)"
+    # Só a linha que já começa pelo valor; frases escritas pelo mestre ficam.
+    r"(?:\+?\d*d\d+(?:\s*[+\-]\s*[^ ]+)?\s+de\s+(?:dano|cura).*)|"
+    r"(?:\+?\d+(?:d\d+)?\s[^:]*\bdano\b.*por\s+(?:turno|rodada).*)|"
+    r"(?:\d+(?:d\d+)?\s*\+.*\bmed(?:icina|\.)?\s+de\s+cura\b.*)"
     r")\.?\*\*$",
     re.IGNORECASE,
 )
@@ -351,15 +361,107 @@ def linha_duracao(perfil: dict[str, Any]) -> str:
     return ""
 
 
-def linhas_publicas(
+def texto_simples(texto: str) -> str:
+    return " ".join(re.sub(r"[*_`]", "", texto).split()).casefold().rstrip(".")
+
+
+def separar_regras(descricao: str) -> tuple[str, list[str]]:
+    """Separa a narração das frases de regra, que nas fichas ficam em negrito."""
+    narracao: list[str] = []
+    regras: list[str] = []
+    for linha in descricao.strip().splitlines():
+        texto = linha.strip()
+        negrito = re.fullmatch(r"\*\*(.+)\*\*", texto)
+        if negrito is None:
+            narracao.append(linha)
+        elif not narracao and not texto.rstrip("*").endswith("."):
+            # Classificação no topo da ficha, como "Azaração" ou "Medibruxaria".
+            narracao.append(f"*{negrito.group(1)}*")
+        else:
+            regras.append(re.sub(r"\*\*|__|`", "", negrito.group(1)).strip())
+    return "\n".join(narracao).strip(), regras
+
+
+def linhas_do_feitico(
+    perfil_original: dict[str, Any] | None,
+    regras: list[str] | tuple[str, ...] = (),
+    descricao: str = "",
+) -> list[str]:
+    """O que este feitiço faz: as frases do mestre, cura, PV de barreira e dano.
+
+    O que uma frase de ``regras`` já diz não é repetido em forma de campo.
+    """
+    perfil = normalizar_perfil(perfil_original)
+    linhas = list(regras)
+
+    def ja_escrito(trecho: str) -> bool:
+        return any(texto_simples(trecho) in texto_simples(linha) for linha in linhas)
+
+    for uso in perfil["usos"]:
+        if texto_simples(uso["texto"]) in texto_simples(descricao) or ja_escrito(uso["texto"]):
+            continue
+        cd = uso["cd"]
+        inicio = f"{cd} CD: " if cd.startswith(("+", "-")) else f"CD {cd}: " if cd else ""
+        linhas.append(f"{inicio}{uso['texto'].rstrip('.')}.")
+
+    # A condição ("Cego") só serve ao combate; na ficha vale a frase escrita.
+    for frase in (
+        perfil.get("efeito_combate", {}).get("regra", ""),
+        perfil.get("detalhes_resposta", ""),
+    ):
+        frase = " ".join(str(frase).split()).rstrip(".")
+        if frase and not ja_escrito(frase):
+            linhas.append(f"{frase}.")
+    cura = perfil.get("cura", {})
+    if cura.get("formula"):
+        formula = str(cura["formula"]).strip().rstrip(".")
+        recurso = str(cura.get("recurso", "vida")).strip() or "vida"
+        frequencia = str(cura.get("frequencia", "")).strip()
+        continua = str(cura.get("continua", "")).strip()
+        texto = formula
+        if recurso != "vida" or not re.search(r"\bcura\b", formula, re.IGNORECASE):
+            texto += f" de recuperação de {recurso}"
+        if frequencia:
+            texto += f" por {frequencia}"
+        if continua:
+            if continua.isdigit():
+                continua = f"+{continua}"
+            texto += f" instantaneamente e {continua} por rodada"
+            rodadas = str(cura.get("rodadas", "")).strip()
+            if rodadas:
+                texto += f" durante {rodadas} {'rodada' if rodadas == '1' else 'rodadas'}"
+        if not ja_escrito(texto):
+            linhas.append(f"{texto}.")
+    protecao = perfil.get("protecao", {})
+    if protecao.get("pv"):
+        linhas.append(f"PV: {str(protecao['pv']).rstrip('.')}.")
+    cobertura = str(protecao.get("cobertura", "")).strip().rstrip(".")
+    if cobertura and not ja_escrito(cobertura):
+        linhas.append(f"Cobertura: {cobertura}.")
+    dano = perfil.get("dano", {})
+    danos: list[str] = []
+    if dano.get("inicial") and not ja_escrito(f"{dano['inicial']} de dano"):
+        tipo = f" {dano.get('tipo_inicial', '').strip()}" if dano.get("tipo_inicial") else ""
+        danos.append(f"{dano['inicial']} de dano{tipo}")
+    if dano.get("sustentado") and not ja_escrito(f"{dano['sustentado']} de dano"):
+        tipo = f" {dano.get('tipo_sustentado', '').strip()}" if dano.get("tipo_sustentado") else ""
+        frequencia = str(dano.get("frequencia", "turno")).strip() or "turno"
+        danos.append(f"{dano['sustentado']} de dano{tipo} por {frequencia} sustentado")
+    if danos:
+        linhas.append(", ".join(danos) + ".")
+    return linhas
+
+
+def linhas_gerais(
     perfil_original: dict[str, Any] | None,
     nome_feitico: str = "",
 ) -> list[str]:
+    """Regras que todo feitiço tem: tipo, alcance, alvo, duração e contra-feitiços."""
     perfil = normalizar_perfil(perfil_original)
     linhas: list[str] = []
     if perfil.get("mira"):
         mira = str(perfil["mira"])
-        detalhes = str(perfil.get("detalhes_mira", "")).strip()
+        detalhes = str(perfil.get("detalhes_mira", "")).strip().rstrip(".")
         linhas.append(
             f"Tipo de Feitiço: {mira} — {detalhes}."
             if detalhes
@@ -367,7 +469,7 @@ def linhas_publicas(
         )
     if perfil.get("alcance"):
         alcance = str(perfil["alcance"])
-        detalhes = str(perfil.get("detalhes_alcance", "")).strip()
+        detalhes = str(perfil.get("detalhes_alcance", "")).strip().rstrip(".")
         linhas.append(
             f"Alcance: {alcance} — {detalhes}."
             if detalhes
@@ -376,9 +478,9 @@ def linhas_publicas(
     if perfil.get("alvo"):
         alvo = str(perfil["alvo"])
         detalhes = (
-            str(perfil.get("area", "")).strip()
+            str(perfil.get("area", "")).strip().rstrip(".")
             if alvo == "Área"
-            else str(perfil.get("detalhes_alvo", "")).strip()
+            else str(perfil.get("detalhes_alvo", "")).strip().rstrip(".")
         )
         linhas.append(
             f"Alvo: {alvo} — {detalhes}." if detalhes else f"Alvo: {alvo}."
@@ -401,31 +503,6 @@ def linhas_publicas(
             f"Contra-feitiço de {nome_feitico}: "
             f"{', '.join(contramagias) if contramagias else 'Nenhum.'}"
         )
-    protecao = perfil.get("protecao", {})
-    if protecao.get("pv"):
-        linhas.append(f"PV: {str(protecao['pv']).rstrip('.')}.")
-    if protecao.get("cobertura"):
-        linhas.append(f"Cobertura: {str(protecao['cobertura']).strip().rstrip('.')}.")
-    dano = perfil.get("dano", {})
-    danos: list[str] = []
-    if dano.get("inicial"):
-        tipo = f" {dano.get('tipo_inicial', '').strip()}" if dano.get("tipo_inicial") else ""
-        danos.append(f"{dano['inicial']} de dano{tipo}")
-    if dano.get("sustentado"):
-        tipo = f" {dano.get('tipo_sustentado', '').strip()}" if dano.get("tipo_sustentado") else ""
-        frequencia = str(dano.get("frequencia", "turno")).strip() or "turno"
-        danos.append(f"{dano['sustentado']} de dano{tipo} por {frequencia} sustentado")
-    if danos:
-        linhas.append(", ".join(danos) + ".")
-    cura = perfil.get("cura", {})
-    if cura.get("formula"):
-        recurso = str(cura.get("recurso", "vida")).strip() or "vida"
-        frequencia = str(cura.get("frequencia", "")).strip()
-        sufixo = f" por {frequencia}" if frequencia else ""
-        linhas.append(f"{cura['formula']} de recuperação de {recurso}{sufixo}.")
-        if cura.get("continua"):
-            rodadas = f" durante {cura['rodadas']} rodada(s)" if cura.get("rodadas") else ""
-            linhas.append(f"+{str(cura['continua']).lstrip('+')} por rodada{rodadas}.")
     return linhas
 
 
@@ -434,12 +511,16 @@ def descricao_publica(
     perfil: dict[str, Any] | None,
     nome_feitico: str = "",
 ) -> str:
-    linhas = linhas_publicas(perfil, nome_feitico)
+    """Junta a descrição e o que o feitiço faz; as regras gerais ficam abaixo da linha."""
+    narracao, regras = separar_regras(descricao)
     partes = []
-    if descricao.strip():
-        partes.append(f"**{descricao.strip()}**")
-    partes.extend(f"`{linha}`" for linha in linhas)
-    return "\n".join(parte for parte in partes if parte)
+    if narracao:
+        partes.append(f"**{narracao}**")
+    partes.extend(f"`{linha}`" for linha in linhas_do_feitico(perfil, regras, descricao))
+    gerais = [f"`{linha}`" for linha in linhas_gerais(perfil, nome_feitico)]
+    if partes and gerais:
+        partes.append(LINHA_DIVISORIA)
+    return "\n".join(partes + gerais)
 
 
 def encerramento_proprio(perfil: dict[str, Any]) -> bool:
@@ -505,11 +586,13 @@ def pendencias(perfil_original: dict[str, Any] | None) -> list[str]:
             faltas.append("duração especial ou duração dentro e fora de combate")
         elif bool(fora) != bool(dentro):
             faltas.append("duração para combate e fora de combate")
-    if "Dano" in perfil.get("tipos", []) and not perfil.get("dano", {}).get("inicial") and not perfil.get("dano", {}).get("sustentado"):
+    # Com usos cadastrados, os valores ficam na frase de cada uso.
+    sem_usos = not perfil["usos"]
+    if sem_usos and "Dano" in perfil.get("tipos", []) and not perfil.get("dano", {}).get("inicial") and not perfil.get("dano", {}).get("sustentado"):
         faltas.append("dano")
-    if "Cura" in perfil.get("tipos", []) and not perfil.get("cura", {}).get("formula"):
+    if sem_usos and "Cura" in perfil.get("tipos", []) and not perfil.get("cura", {}).get("formula"):
         faltas.append("cura")
-    if "Proteção" in perfil.get("tipos", []) and not any(perfil.get("protecao", {}).values()):
+    if sem_usos and "Proteção" in perfil.get("tipos", []) and not any(perfil.get("protecao", {}).values()):
         faltas.append("proteção")
     defesa = perfil.get("defesa", {})
     if defesa.get("momento") in {"Antecipada", "Reação", "Ambas"} and not (

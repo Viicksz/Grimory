@@ -11,7 +11,10 @@
   "gatilho": "",
   "duracao": {
     "valor": "1d4",
-    "unidade": "Turno"
+    "unidade": "Turno",
+    "especial": "",
+    "fora_combate": "",
+    "em_combate": ""
   },
   "alcance": "Médio",
   "detalhes_alcance": "15m",
@@ -21,11 +24,19 @@
   "tipos": [
     "Utilidade"
   ],
+  "quem_reage": "O alvo",
+  "detalhes_quem_reage": "",
   "respostas": [
-    "Nenhuma"
+    "Contra-feitiço"
   ],
+  "detalhes_resposta": "",
   "acumulo": "Acumula",
+  "detalhes_acumulo": "",
   "encerramento": "Ao fim da duração ou após um __Finite Incantatem__",
+  "encerramento_tipo": "",
+  "contramagia": [
+    "Finite Encantatem"
+  ],
   "concentracao": {
     "exigida": false,
     "pericia": "Vontade",
@@ -47,8 +58,15 @@
   "cura": {
     "formula": "",
     "recurso": "",
-    "frequencia": ""
+    "frequencia": "",
+    "continua": "",
+    "rodadas": ""
   },
+  "efeito_combate": {
+    "condicao": "",
+    "regra": ""
+  },
+  "usos": [],
   "defesa": {
     "momento": "Não é defesa",
     "ajuste_cd_reacao": 0,
@@ -56,15 +74,13 @@
     "propriedades": []
   },
   "contra_feitico": {
-    "habilitado": false,
-    "momento": "",
-    "feiticos": [],
-    "propriedades": [],
-    "resultado": ""
+    "feiticos": []
   },
+  "resposta_contrafeitico_automatica": true,
   "revisado_em": "2026-09-25T19:11:02"
 }
 GRIMORY_COMBATE -->
+
 
 Categoria:
 Encantamentos

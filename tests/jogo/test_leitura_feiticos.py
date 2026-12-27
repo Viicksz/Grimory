@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from utils.jogo.feiticos_combate import limpar_mecanicas_legadas, linhas_publicas
+from utils.jogo.feiticos_combate import limpar_mecanicas_legadas, linhas_do_feitico
 from utils.jogo.leitura_feiticos import ler_mecanicas, sugerir_opcoes
 
 
@@ -37,7 +37,7 @@ class LeituraFeiticosTests(unittest.TestCase):
         self.assertEqual(perfil["cura"]["formula"], "2d6+med de cura")
         self.assertEqual((perfil["cura"]["continua"], perfil["cura"]["rodadas"]), ("1d4+1", "2"))
         self.assertEqual(perfil["duracao"]["unidade"], "")
-        self.assertIn("+1d4+1 por rodada durante 2 rodada(s).", linhas_publicas(perfil))
+        self.assertIn("2d6+med de cura instantaneamente e 1d4+1 por rodada durante 2 rodadas.", linhas_do_feitico(perfil))
 
     def test_barreira_com_pv_duracao_e_reacao(self) -> None:
         perfil, _ = self.ler(
@@ -84,6 +84,12 @@ class LeituraFeiticosTests(unittest.TestCase):
         regra = "**O alvo deve realizar um teste de Reflexo, mas ainda recebe 1d4+3 de dano concussivo.**"
         self.assertEqual(limpar_mecanicas_legadas(regra), regra)
         self.assertEqual(limpar_mecanicas_legadas("**5d6 de dano ígneo.**"), "")
+        for frase in (
+            "**Quando conjurado como reação a CD aumenta em +4.**",
+            "**Quando lançado contra roupas, causa 1d4+2 de dano ao portador.**",
+            "**CD Base: Objetos pequenos causam 1d6 de dano concussivo.**",
+        ):
+            self.assertEqual(limpar_mecanicas_legadas(frase), frase)
 
 
 if __name__ == "__main__":

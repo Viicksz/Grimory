@@ -37,8 +37,10 @@ from utils.jogo.feiticos_combate import (
     pendencias,
     perfil_vazio,
     salvar_revisao,
+    separar_regras,
 )
 from utils.jogo.leitura_feiticos import ler_mecanicas, sugerir_opcoes, sugestao_reacao
+from utils.jogo.usos_feiticos import entender_uso
 from utils.fichas.publicacao_fichas import (
     ErroPublicacaoFicha,
     carregar_destinos_fichas,
@@ -195,6 +197,12 @@ class SessaoFeitico:
         if not rascunho:
             salvo = extrair_perfil(conteudo)
             perfil, lido = (salvo, []) if salvo else ler_mecanicas(entrada.descricao)
+            if not salvo:
+                # Outras fichas podem já ter escolhido este feitiço como contra-feitiço.
+                alvos = _referencias_contramagia().get(arquivo.stem.casefold(), [])
+                perfil["contra_feitico"]["feiticos"] = alvos
+                if alvos:
+                    lido.append(f"anula {', '.join(alvos)}")
         descricao = (
             str(rascunho.get("descricao", ""))
             if isinstance(rascunho, dict) and rascunho.get("descricao")
@@ -388,14 +396,28 @@ def reconciliar_vinculos_contrafeitico() -> int:
             if alvo:
                 relacoes.add((alvo_nome.casefold(), chave))
 
+    # Um vínculo com feitiço ainda não revisado só existe deste lado: não pode sumir.
+    sem_revisao = {
+        arquivo.stem.casefold()
+        for arquivo in PASTA_FEITICOS.rglob("*.md")
+        if arquivo.stem.casefold() not in perfis
+    }
+
+    def so_deste_lado(perfil: dict[str, Any], destino: str) -> list[str]:
+        return [
+            nome for nome in _nomes_contramagia(perfil, destino) if nome.casefold() in sem_revisao
+        ]
+
     atualizados = 0
     for chave, (arquivo, perfil, nome, descricao) in perfis.items():
         contras = sorted(
-            (perfis[contra][2] for alvo, contra in relacoes if alvo == chave),
+            [perfis[contra][2] for alvo, contra in relacoes if alvo == chave]
+            + so_deste_lado(perfil, "propria"),
             key=str.casefold,
         )
         alvos = sorted(
-            (perfis[alvo][2] for alvo, contra in relacoes if contra == chave),
+            [perfis[alvo][2] for alvo, contra in relacoes if contra == chave]
+            + so_deste_lado(perfil, "alvos"),
             key=str.casefold,
         )
         contra = perfil.setdefault("contra_feitico", {})
@@ -819,6 +841,8 @@ def linhas_da_etapa(sessao: SessaoFeitico, chave: str) -> list[str]:
         ]
     if chave == "efeito":
         linhas = [f"Tipos: {_com_detalhes(', '.join(perfil.get('tipos', [])))}"]
+        if perfil["usos"]:
+            linhas.append(f"Usos: **{'; '.join(uso['nome'] for uso in perfil['usos'])}**")
         dano = perfil.get("dano", {})
         for rotulo, valor, tipo in (
             ("Dano inicial", "inicial", "tipo_inicial"),
@@ -888,7 +912,7 @@ def _resumir(texto: str, limite: int) -> str:
 MENUS_SUGERIDOS = {
     "lancamento": (("mira", "Mira"), ("tipo_acao", "Ação"), ("ativacao", "Ativação")),
     "alvo": (("alvo", "Alvo"),),
-    "efeito": (("tipos", "Tipos"),),
+    "efeito": (("tipos", "Tipos"), ("usos", "Usos diferentes")),
     "reacao": (("quem_reage", "Quem reage"), ("respostas", "Como reage")),
     "duracao": (("unidade", "Duração"), ("encerramento", "Como termina")),
     "defesa": (("momento", "Uso como defesa"),),
@@ -1373,6 +1397,14 @@ class TiposFeiticoView(EtapaView):
                 self._botao_valores(f"Valores de {tipo}", modal)
         if TIPOS_COM_EFEITO & set(atuais):
             self._botao_valores("Efeito no combate", EfeitoModal)
+        quantidade = len(self.sessao.perfil.get("usos", []))
+        self._botao(
+            f"Usos diferentes ({quantidade})" if quantidade else "Tem mais de um uso?",
+            self.abrir_usos, 2,
+        )
+
+    async def abrir_usos(self, interaction):
+        await abrir_usos(interaction, self.usuario_id, self.sessao)
 
     def _botao_valores(self, rotulo, modal):
         async def abrir(interaction):
@@ -1383,6 +1415,150 @@ class TiposFeiticoView(EtapaView):
     async def selecionar_tipos(self, interaction):
         self.sessao.perfil["tipos"] = list(self.seletor.values)
         await self.guardar(interaction)
+
+
+def embed_usos(sessao: SessaoFeitico) -> discord.Embed:
+    embed = embed_painel(
+        f"Usos diferentes — {sessao.arquivo.stem}"[:256],
+        "Para feitiços que servem para mais de uma coisa ou mudam de efeito. No combate, "
+        "a pessoa escolhe um destes usos antes de lançar.\n\n"
+        "Escreva o efeito com as suas palavras: o bot lê dano, cura, barreira, testes e "
+        "penalidades na frase.",
+    )
+    for uso in sessao.perfil.get("usos", [])[:12]:
+        cd = uso["cd"]
+        rotulo = "CD normal" if not cd else f"CD normal {cd}" if cd[0] in "+-" else f"CD {cd}"
+        embed.add_field(
+            name=f"{uso['nome']} ({rotulo})"[:256],
+            value=f"{_resumir(uso['texto'], 220)}\n🔎 {_resumir(entender_uso(uso), 120)}",
+            inline=False,
+        )
+    restantes = len(sessao.perfil.get("usos", [])) - 12
+    if restantes > 0:
+        embed.set_footer(text=f"E mais {restantes} uso(s), que aparecem no menu.")
+    return embed
+
+
+async def abrir_usos(interaction, usuario_id: int, sessao: SessaoFeitico) -> None:
+    await interaction.response.edit_message(
+        content=None, embeds=[embed_usos(sessao)], view=UsosView(usuario_id, sessao)
+    )
+
+
+class UsosView(ViewPrivada):
+    """Cadastra os usos de um feitiço que faz mais de uma coisa."""
+
+    def __init__(self, usuario_id: int, sessao: SessaoFeitico):
+        super().__init__(usuario_id)
+        self.sessao = sessao
+        self.usos = sessao.perfil.setdefault("usos", [])
+        textos = " ".join(uso["texto"].casefold() for uso in self.usos)
+        self.frases = [
+            regra for regra in separar_regras(sessao.descricao)[1]
+            if regra.casefold().rstrip(".") not in textos
+            and not any(uso["texto"].casefold() in regra.casefold() for uso in self.usos)
+        ][:25]
+        cheio = len(self.usos) >= LIMITE_SELETOR
+        if self.frases and not cheio:
+            self.nova_frase = self._menu(
+                "Criar um uso a partir de uma frase da ficha", self.frases, 0, self.usar_frase
+            )
+        if self.usos:
+            nomes = [uso["nome"] for uso in self.usos]
+            self.editar = self._menu("Editar um uso", nomes, 1, self.editar_uso)
+            self.remover = self._menu("Remover um uso", nomes, 2, self.remover_uso)
+        self._botao("Escrever um uso novo", self.adicionar, discord.ButtonStyle.primary, cheio)
+        self._botao("Voltar à etapa", self.voltar)
+
+    def _menu(self, placeholder, rotulos, row, callback):
+        menu = discord.ui.Select(
+            placeholder=placeholder, row=row,
+            options=[
+                discord.SelectOption(label=_resumir(rotulo, 100), value=str(indice))
+                for indice, rotulo in enumerate(rotulos)
+            ],
+        )
+        menu.callback = callback
+        self.add_item(menu)
+        return menu
+
+    def _botao(self, label, callback, style=discord.ButtonStyle.secondary, disabled=False):
+        botao = discord.ui.Button(label=label, style=style, row=3, disabled=disabled)
+        botao.callback = callback
+        self.add_item(botao)
+
+    async def usar_frase(self, interaction):
+        frase = self.frases[int(self.nova_frase.values[0])]
+        await interaction.response.send_modal(UsoModal(self.usuario_id, self.sessao, texto=frase))
+
+    async def adicionar(self, interaction):
+        await interaction.response.send_modal(UsoModal(self.usuario_id, self.sessao))
+
+    async def editar_uso(self, interaction):
+        await interaction.response.send_modal(
+            UsoModal(self.usuario_id, self.sessao, indice=int(self.editar.values[0]))
+        )
+
+    async def remover_uso(self, interaction):
+        self.usos.pop(int(self.remover.values[0]))
+        self.sessao.salvar_rascunho()
+        await abrir_usos(interaction, self.usuario_id, self.sessao)
+
+    async def voltar(self, interaction):
+        await abrir_etapa(interaction, self.usuario_id, self.sessao, "efeito")
+
+
+class UsoModal(discord.ui.Modal, title="Uso do feitiço"):
+    def __init__(self, usuario_id, sessao, *, indice: int | None = None, texto: str = ""):
+        super().__init__()
+        self.usuario_id, self.sessao, self.indice = usuario_id, sessao, indice
+        uso = (
+            sessao.perfil["usos"][indice] if indice is not None
+            else {"nome": "", "cd": "", "texto": texto}
+        )
+        self.nome = discord.ui.TextInput(
+            label="Nome do uso", default=uso["nome"], max_length=60,
+            placeholder="Ex.: Contra aracnídeos mágicos",
+        )
+        self.cd = discord.ui.TextInput(
+            label="Mudança na CD (Opcional)", default=uso["cd"], required=False, max_length=4,
+            placeholder="Vazio: CD normal. +2: soma 2. 14: a CD passa a ser 14.",
+        )
+        self.texto = discord.ui.TextInput(
+            label="O que acontece neste uso", style=discord.TextStyle.paragraph,
+            default=uso["texto"], max_length=max(600, len(uso["texto"])),
+            placeholder="Ex.: Causa 4d8+6 de dano elétrico quando usado ofensivamente.",
+        )
+        for campo in (self.nome, self.cd, self.texto):
+            self.add_item(campo)
+
+    async def on_submit(self, interaction):
+        usos = self.sessao.perfil["usos"]
+        nome = " ".join(str(self.nome).replace("—", "-").split())
+        cd = str(self.cd).replace(" ", "")
+        texto = " ".join(str(self.texto).replace("**", "").split())
+        outros = [uso for posicao, uso in enumerate(usos) if posicao != self.indice]
+        erro = ""
+        if not nome or not texto:
+            erro = "O uso precisa de um nome e de uma frase."
+        elif not re.fullmatch(r"[+-]?\d{1,2}|", cd):
+            erro = "A CD precisa ser um número, como +2 ou 14, ou ficar vazia."
+        elif normalizar_rotulo(nome) in {normalizar_rotulo(uso["nome"]) for uso in outros}:
+            erro = f"Já existe um uso chamado {nome}."
+        if erro:
+            await interaction.response.send_message(f"{erro} Nada foi mudado.", ephemeral=True)
+            return
+        novo = {"nome": nome, "cd": cd, "texto": texto}
+        if self.indice is None:
+            usos.append(novo)
+        else:
+            # A mesma frase costuma estar na descrição; as duas mudam juntas.
+            self.sessao.descricao = self.sessao.descricao.replace(
+                usos[self.indice]["texto"], texto
+            )
+            usos[self.indice] = novo
+        self.sessao.salvar_rascunho()
+        await abrir_usos(interaction, self.usuario_id, self.sessao)
 
 
 class ReacaoView(EtapaView):
@@ -1652,7 +1828,7 @@ class EfeitoModal(discord.ui.Modal, title="Efeito no combate"):
         self.regra = discord.ui.TextInput(
             label="O que muda no combate (Opcional)", required=False,
             style=discord.TextStyle.paragraph, default=efeito.get("regra", ""),
-            placeholder="Ex.: -1d4 em Pontaria e ataques.", max_length=300,
+            placeholder="Ex.: Durante 1d4 turnos, o alvo recebe debuff de 1d4 em testes de pontaria.", max_length=300,
         )
         self.add_item(self.condicao)
         self.add_item(self.regra)
@@ -2102,7 +2278,7 @@ class DetalhesDefesaModal(discord.ui.Modal, title="Detalhes da defesa"):
 class DescricaoFeiticoModal(discord.ui.Modal, title="Descrição"):
     def __init__(self,usuario_id,sessao):
         super().__init__();self.usuario_id,self.sessao=usuario_id,sessao
-        self.texto=discord.ui.TextInput(label="Descrição narrativa (Obrigatório)",style=discord.TextStyle.paragraph,default=sessao.descricao,placeholder="Ex.: uma descrição narrativa do feitiço, sem dano, duração ou regras.",max_length=4000)
+        self.texto=discord.ui.TextInput(label="Descrição narrativa (Obrigatório)",style=discord.TextStyle.paragraph,default=sessao.descricao,placeholder="A narração do feitiço. Frases de regra ficam em linha própria, entre **asteriscos**.",max_length=4000)
         self.add_item(self.texto)
     async def on_submit(self,interaction):
         self.sessao.descricao=str(self.texto).strip();self.sessao.salvar_rascunho();await abrir_painel(interaction, self.usuario_id, self.sessao)

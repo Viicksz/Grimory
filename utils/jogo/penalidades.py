@@ -113,7 +113,11 @@ def _penalidades_ativas(participante: Any, situacao: set[str]) -> list[tuple[str
             # É a penalidade de quem se soltou antes da hora, não a do efeito principal.
             continue
         for penalidade in ler_penalidades(regra):
-            if penalidade.onde & situacao:
+            onde = penalidade.onde
+            if getattr(participante, "magia_nao_verbal", False):
+                # "feitico" vem de "feitiços verbais", e este será lançado sem falar.
+                onde = onde - {"feitico"}
+            if onde & situacao:
                 ativas.append((penalidade.valor, efeito["nome"]))
     return ativas
 

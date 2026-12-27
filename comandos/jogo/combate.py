@@ -97,6 +97,12 @@ from utils.jogo.uso_feiticos import (
     perfil_de_combate,
     sugerir_feiticos,
 )
+from utils.jogo.usos_feiticos import (
+    SEPARADOR_USO,
+    entrada_do_uso,
+    nome_base,
+    usos_do_feitico,
+)
 
 
 COR_COMBATE = 0x992D22
@@ -272,6 +278,12 @@ def embed_acoes_turno(
         embed.add_field(
             name="⛔ Não pode agir",
             value=f"{motivo}. O mestre pode passar o turno ou encerrar o efeito em Controle de Combate.",
+            inline=False,
+        )
+    if participante.magia_nao_verbal:
+        embed.add_field(
+            name="🙊 Magia Não-Verbal",
+            value="O próximo feitiço será lançado sem falar.",
             inline=False,
         )
     if participante.efeitos:
@@ -498,7 +510,7 @@ def _reacao_magica_compativel(
             for nome in contra.get("feiticos", [])
             if str(nome).strip()
         }
-        if ataque and normalizar_rotulo(ataque.nome) in nomes:
+        if ataque and normalizar_rotulo(nome_base(ataque.nome)) in nomes:
             return True
         propriedades = {
             normalizar_rotulo(valor)
@@ -522,7 +534,7 @@ def _reacao_magica_compativel(
     perfil = PERFIS_REACAO_MAGICA.get(normalizar_rotulo(reacao.nome), "")
     if not perfil:
         return False
-    nome_ataque = normalizar_rotulo(ataque.nome) if ataque else ""
+    nome_ataque = normalizar_rotulo(nome_base(ataque.nome)) if ataque else ""
     campos = campos_normalizados(ataque.entrada) if ataque else {}
     descricao = normalizar_rotulo(ataque.entrada.descricao) if ataque else ""
     categoria = normalizar_rotulo(campos.get("categoria", ""))
@@ -559,12 +571,26 @@ def _reacao_magica_compativel(
     return False
 
 
-def _encontrar_feitico_combate(nome: str) -> ItemIndice | None:
+def _item_com_uso(item: ItemIndice, nome_uso: str) -> ItemIndice | None:
+    entrada = entrada_do_uso(item.entrada, nome_uso)
+    if entrada is None:
+        return None
+    return ItemIndice(f"{item.nome}{SEPARADOR_USO}{nome_uso}", entrada, item.tipo)
+
+
+def _localizar_feitico(itens: list[ItemIndice], nome: str) -> ItemIndice | None:
+    """Acha um feitiço pelo nome; "Uediósi — Objetos médios" traz só aquele uso."""
     chave = normalizar_rotulo(nome)
-    return next(
-        (item for item in carregar_todos_feiticos() if normalizar_rotulo(item.nome) == chave),
-        None,
-    )
+    exato = next((item for item in itens if normalizar_rotulo(item.nome) == chave), None)
+    base, separador, nome_uso = nome.partition(SEPARADOR_USO)
+    if exato is not None or not separador:
+        return exato
+    item = _localizar_feitico(itens, base)
+    return _item_com_uso(item, nome_uso) if item is not None else None
+
+
+def _encontrar_feitico_combate(nome: str) -> ItemIndice | None:
+    return _localizar_feitico(carregar_todos_feiticos(), nome)
 
 
 def _reacoes_magicas_disponiveis(
@@ -621,16 +647,19 @@ def _sugestoes_de_feitico(
     for item in itens:
         if not _feitico_disponivel_para_ficha(item, ficha):
             continue
-        try:
-            cd, _ = _cd_feitico_por_ficha(item, ficha)
-        except ValueError:
-            continue
         aptidao = _categoria_aptidao(campos_normalizados(item.entrada).get("categoria", ""))
-        candidatos.append(
-            CandidatoFeitico(
-                item.nome, perfil_de_combate(item.entrada)[0], cd, ficha.aptidoes.get(aptidao, 0)
+        usos = [_item_com_uso(item, uso["nome"]) for uso in usos_do_feitico(item.entrada)]
+        for opcao in usos or [item]:
+            try:
+                cd, _ = _cd_feitico_por_ficha(opcao, ficha)
+            except ValueError:
+                continue
+            candidatos.append(
+                CandidatoFeitico(
+                    opcao.nome, perfil_de_combate(opcao.entrada)[0], cd,
+                    ficha.aptidoes.get(aptidao, 0),
+                )
             )
-        )
     return sugerir_feiticos(combate, participante, candidatos)
 
 
@@ -1949,8 +1978,9 @@ class CategoriaFeiticoCombateView(ViewUsuario):
         self.add_item(voltar)
 
     async def usar_sugestao(self, interaction: discord.Interaction) -> None:
-        nome = self.seletor_sugestoes.values[0]
-        item = next(item for item in self.itens if item.nome[:100] == nome)
+        escolhida = self.seletor_sugestoes.values[0]
+        nome = next(item.nome for item in self.sugestoes if item.nome[:100] == escolhida)
+        item = _localizar_feitico(self.itens, nome)
         await _abrir_execucao_feitico(
             interaction, self.cog, self.usuario_id, self.combate_id, self.participante_id, item
         )
@@ -2181,6 +2211,79 @@ class SelecionarFeiticoCombateView(ViewUsuario):
         )
 
 
+class EscolherUsoFeiticoView(ViewUsuario):
+    """Pergunta como o feitiço será usado quando a ficha dá mais de uma opção."""
+
+    def __init__(
+        self, cog, usuario_id, combate_id, participante_id, item, ficha, voltar_feiticos=None
+    ):
+        super().__init__(usuario_id)
+        self.cog = cog
+        self.combate_id = combate_id
+        self.participante_id = participante_id
+        self.item = item
+        self.voltar_feiticos = voltar_feiticos
+        self.opcoes: list[tuple[ItemIndice, dict[str, str], str]] = []
+        for uso in usos_do_feitico(item.entrada)[:25]:
+            opcao = _item_com_uso(item, uso["nome"])
+            try:
+                cd = f"CD {_cd_feitico_por_ficha(opcao, ficha)[0]}"
+            except ValueError:
+                cd = "sem CD para o seu ano"
+            self.opcoes.append((opcao, uso, cd))
+        self.seletor = discord.ui.Select(
+            placeholder="Como o feitiço será usado?",
+            options=[
+                discord.SelectOption(
+                    label=uso["nome"][:100], value=str(indice),
+                    description=f"{cd} • {uso['texto']}"[:100],
+                )
+                for indice, (_, uso, cd) in enumerate(self.opcoes)
+            ],
+        )
+        self.seletor.callback = self.selecionar
+        self.add_item(self.seletor)
+        voltar = discord.ui.Button(label="Voltar", style=discord.ButtonStyle.secondary, row=4)
+        voltar.callback = self.voltar
+        self.add_item(voltar)
+
+    def embed(self) -> discord.Embed:
+        linhas = [f"**{uso['nome']}** ({cd})\n{uso['texto']}" for _, uso, cd in self.opcoes]
+        texto = "\n\n".join(linhas)
+        if len(texto) > 3900:
+            texto = "\n".join(f"**{uso['nome']}** ({cd})" for _, uso, cd in self.opcoes)
+        return embed_painel_combate(
+            f"{EMOJI_FEITICO} {self.item.nome}", f"Escolha como vai usar o feitiço.\n\n{texto}"
+        )
+
+    async def selecionar(self, interaction: discord.Interaction) -> None:
+        await _abrir_execucao_feitico(
+            interaction, self.cog, self.usuario_id, self.combate_id, self.participante_id,
+            self.opcoes[int(self.seletor.values[0])][0], voltar_feiticos=self.voltar_feiticos,
+        )
+
+    async def voltar(self, interaction: discord.Interaction) -> None:
+        if self.voltar_feiticos is not None:
+            categoria, ano, itens, links, pagina = self.voltar_feiticos
+            view = SelecionarFeiticoCombateView(
+                self.cog, self.usuario_id, self.combate_id, self.participante_id,
+                categoria, ano, itens, links, pagina,
+            )
+            await interaction.response.edit_message(
+                content=None, embeds=[view.embed_indice()], view=view
+            )
+            return
+        await interaction.response.edit_message(
+            content=None,
+            embed=embed_painel_combate(
+                f"{EMOJI_FEITICO} Feitiço", "Escolha a categoria do feitiço."
+            ),
+            view=CategoriaFeiticoCombateView(
+                self.cog, self.usuario_id, self.combate_id, self.participante_id
+            ),
+        )
+
+
 async def _abrir_execucao_feitico(
     interaction: discord.Interaction,
     cog: "CombateCog",
@@ -2195,6 +2298,12 @@ async def _abrir_execucao_feitico(
     participante = combate.participante(participante_id)
     ficha = _ficha_participante(participante)
     assert isinstance(ficha, FichaPersonagem)
+    if usos_do_feitico(item.entrada):
+        view = EscolherUsoFeiticoView(
+            cog, usuario_id, combate_id, participante_id, item, ficha, voltar_feiticos
+        )
+        await interaction.response.edit_message(content=None, embed=view.embed(), view=view)
+        return
     try:
         cd, rotulo_ano = _cd_feitico_por_ficha(item, ficha)
     except ValueError as erro:
@@ -2591,6 +2700,14 @@ class ConfirmarUsoPocaoCombateView(ViewUsuario):
                 self.pocao,
             ),
         )
+
+
+def _gastar_magia_nao_verbal(participante: ParticipanteCombate) -> str:
+    """A habilidade vale para um feitiço; devolve o aviso para a mensagem da rolagem."""
+    if not participante.magia_nao_verbal:
+        return ""
+    participante.magia_nao_verbal = False
+    return "\n🙊 Lançado sem falar (Magia Não-Verbal)"
 
 
 def _origem_da_rolagem(
@@ -5189,6 +5306,7 @@ class CombateCog(commands.Cog, name="Combate"):
         critico = critico or dado == 20
 
         def registrar(atual: Combate) -> None:
+            nonlocal detalhe
             conjurador = atual.participante(conjurador_id)
             registrar_ataque_combate(
                 atual, conjurador_id,
@@ -5198,13 +5316,14 @@ class CombateCog(commands.Cog, name="Combate"):
             )
             if critico:
                 conjurador.criticos += 1
+            detalhe = detalhe or _origem_da_rolagem(
+                conjurador, dado, bonus, _situacao_do_ataque("feitico", True)
+            )
+            detalhe += _gastar_magia_nao_verbal(conjurador)
 
         combate = await self.mutar(combate_id, registrar)
         await self.atualizar_mensagem(combate)
         conjurador = combate.participante(conjurador_id)
-        detalhe = detalhe or _origem_da_rolagem(
-            conjurador, dado, bonus, _situacao_do_ataque("feitico", True)
-        )
         sucesso = total >= cd
         embed = discord.Embed(
             title=f"{EMOJI_FEITICO} {conjurador.nome} usa {nome} em área"[:256],
@@ -5310,6 +5429,7 @@ class CombateCog(commands.Cog, name="Combate"):
         critico = critico or dado == 20
 
         def registrar(atual: Combate) -> None:
+            nonlocal detalhe
             atacante = atual.participante(atacante_id)
             alvo = atual.participante(alvo_id)
             registrar_ataque_combate(
@@ -5327,14 +5447,16 @@ class CombateCog(commands.Cog, name="Combate"):
             )
             if critico:
                 atacante.criticos += 1
+            detalhe = detalhe or _origem_da_rolagem(
+                atacante, dado, bonus, _situacao_do_ataque(tipo, atacante.equipe != alvo.equipe)
+            )
+            if tipo == "feitico":
+                detalhe += _gastar_magia_nao_verbal(atacante)
 
         combate = await self.mutar(combate_id, registrar)
         await self.atualizar_mensagem(combate)
         atacante = combate.participante(atacante_id)
         alvo = combate.participante(alvo_id)
-        detalhe = detalhe or _origem_da_rolagem(
-            atacante, dado, bonus, _situacao_do_ataque(tipo, atacante.equipe != alvo.equipe)
-        )
         aliado = tipo == "feitico" and atacante.equipe == alvo.equipe
         embed = discord.Embed(
             title=(
@@ -5572,7 +5694,11 @@ class CombateCog(commands.Cog, name="Combate"):
         publico: bool = True,
         critico: bool = False,
     ) -> None:
-        combate, _ = self.localizar(combate_id)
+        def registrar(atual: Combate) -> None:
+            nonlocal detalhe
+            detalhe += _gastar_magia_nao_verbal(atual.participante(alvo_id))
+
+        combate = await self.mutar(combate_id, registrar)
         alvo = combate.participante(alvo_id)
         if mensagem_direta is not None:
             mensagem = mensagem_direta

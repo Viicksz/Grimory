@@ -7,6 +7,7 @@ corrige. Na dúvida, nada é preenchido.
 from __future__ import annotations
 
 import re
+import textwrap
 from typing import Any
 
 from utils.jogo.feiticos_combate import normalizar_perfil
@@ -17,6 +18,7 @@ UNIDADES = {
 }
 CONDICOES = (
     ("inconscien", "Inconsciente"),
+    ("desmaia", "Inconsciente"),
     ("paralis", "Paralisado"),
     ("incapaz de agir", "Incapaz de agir"),
     ("incapaz de realizar qualquer ação", "Incapaz de agir"),
@@ -38,6 +40,55 @@ def _regras(descricao: str) -> list[str]:
         if linha.startswith("**") and linha.endswith("**") and len(linha) > 4:
             regras.append(linha.strip("*").replace("__", "").strip())
     return regras
+
+
+LINHA_DE_USO = re.compile(
+    r"^\W*?(?P<cd>CD Base|[+]\s*\d+\s*CD|CD\s*:?\s*\d+)[*\s]*[:→]?[*\s]*(?P<texto>[^\W\d].+)$",
+    re.IGNORECASE,
+)
+
+
+def ler_usos(descricao: str) -> list[dict[str, str]]:
+    """Lê as fichas que listam um uso por linha, como ``+2 CD: Objetos médios...``."""
+    usos: list[dict[str, str]] = []
+    nomes: set[str] = set()
+    for linha in descricao.splitlines():
+        encontrado = LINHA_DE_USO.match(linha.strip())
+        if encontrado is None:
+            continue
+        texto = re.sub(r"\*\*|__|`", "", encontrado.group("texto")).strip()
+        numero = re.search(r"\d+", encontrado.group("cd"))
+        cd = numero.group() if numero else ""
+        if encontrado.group("cd").startswith("+"):
+            cd = f"+{cd}"
+        # O nome é o começo da frase, sem os exemplos e sem cortar palavras.
+        inicio = re.split(r"[,:.(;`]", encontrado.group("texto").replace("*", ""))[0]
+        nome = base = textwrap.shorten(inicio, 56, placeholder="...")
+        repeticao = 2
+        while nome.casefold() in nomes:
+            nome, repeticao = f"{base} {repeticao}", repeticao + 1
+        nomes.add(nome.casefold())
+        usos.append({"nome": nome, "cd": cd, "texto": texto})
+    if len(usos) > 1 and all(uso["cd"].startswith("+") for uso in usos):
+        # A ficha só lista os aumentos; o uso com a CD normal também é uma escolha.
+        usos.insert(0, {"nome": "Uso comum", "cd": "", "texto": "Uso comum, sem aumento de CD."})
+    # Uma linha só é uma regra comum, não uma escolha. O menu do Discord aceita 25.
+    return usos[:25] if len(usos) > 1 else []
+
+
+def indicio_de_varios_usos(descricao: str) -> str:
+    """Diz por que a ficha parece ter mais de um uso, ou nada."""
+    if ler_usos(descricao):
+        return "A ficha lista uma CD para cada uso"
+    for regra in _regras(descricao):
+        condicional = re.search(
+            r"\bquando (?:usado|utilizado|lançado) (?!como reação)[^,.]*", regra, re.IGNORECASE
+        )
+        if condicional:
+            return f"A ficha diz “{condicional.group()}”"
+        if re.search(r"\bem caso de falha,[^.]*, enquanto\b", regra, re.IGNORECASE):
+            return "A ficha dá um efeito diferente para cada tipo de alvo"
+    return ""
 
 
 def _teste_de_quem_reage(regra: str) -> bool:
@@ -66,6 +117,12 @@ def ler_mecanicas(descricao: str) -> tuple[dict[str, Any], list[str]]:
     if len(iniciais) == 1:
         dano["inicial"], dano["tipo_inicial"] = iniciais[0][0].replace(" ", ""), iniciais[0][1]
         achados.append(f"dano {dano['inicial']} {dano['tipo_inicial']}".strip())
+    usos = ler_usos(descricao)
+    if usos:
+        perfil["usos"] = usos
+        achados.append(f"{len(usos)} usos diferentes")
+        if iniciais and not dano:
+            perfil["tipos"].append("Dano")
     sustentado = re.search(
         r"(\+\d+(?:d\d+)?)\s+de dano\s+([a-zà-ú]+)\s+por\s+(turno|rodada)", texto, re.IGNORECASE
     )
@@ -161,6 +218,18 @@ def ler_mecanicas(descricao: str) -> tuple[dict[str, Any], list[str]]:
         perfil["alvo"] = "Múltiplos"
         achados.append("atinge vários alvos")
 
+    contras = [
+        nome.strip()
+        for lista in re.findall(r"^Contra-feitiço:\s*(.+?)\.?$", texto, re.IGNORECASE | re.MULTILINE)
+        for nome in re.split(r",| ou ", lista)
+    ]
+    if re.search(r"\bFinite (?:In|En)cantatem\b", texto, re.IGNORECASE):
+        # O arquivo do feitiço usa esta grafia; as descrições usam também "Incantatem".
+        contras.append("Finite Encantatem")
+    if contras:
+        perfil["contramagia"] = contras
+        achados.append(f"contra-feitiço: {', '.join(contras)}")
+
     ajuste = re.search(
         r"(?:conjurad|usad)[oa] como reação[^\n]*?\+(\d+)", texto, re.IGNORECASE
     )
@@ -247,6 +316,10 @@ def sugerir_opcoes(descricao: str) -> dict[str, dict[str, str]]:
         motivo = "A ficha não fala em efeito que continua"
         sugerir("unidade", "Instantâneo", motivo)
         sugerir("encerramento", "Uso único (instantâneo)", motivo)
+
+    varios = indicio_de_varios_usos(descricao)
+    if varios:
+        sugerir("usos", "Mais de um uso", varios)
 
     momento = perfil["defesa"]["momento"]
     if momento != "Não é defesa":

@@ -32,6 +32,7 @@ from utils.jogo.combate import (
     EQUIPE_ALIADOS,
     EQUIPE_OPONENTES,
     aplicar_dano_combate,
+    ativar_habilidade_combate,
     atingir_barreira,
     avancar_turno,
     barreiras_ativas,
@@ -42,6 +43,7 @@ from utils.jogo.combate import (
     salvar_combate,
 )
 from utils.jogo.feiticos_combate import normalizar_perfil
+from utils.jogo.penalidades import rolar_d20
 from utils.jogo.uso_feiticos import (
     CandidatoFeitico,
     alvos_do_feitico,
@@ -348,6 +350,33 @@ class FluxoDiscordTests(unittest.IsolatedAsyncioTestCase):
         embed = interacao.edit_original_response.await_args.kwargs["embed"]
         self.assertIn("Total: `12`", embed.description)
         self.assertIn("-3 por Ofuscar", embed.description)
+
+    async def test_magia_nao_verbal_tira_a_penalidade_de_um_feitico(self) -> None:
+        self.ana.efeitos = [
+            {"id": "1", "tipo": "condicao", "nome": "Travalingua", "condicao": "",
+             "texto": "debuff de 1d4+1 ao tentar realizar feitiços verbais", "rodadas": 2}
+        ]
+        verbal = {"acao", "ataque", "feitico"}
+        self.assertLess(rolar_d20(self.ana, 0, verbal).ajuste, 0)
+        self.assertEqual(rolar_d20(self.ana, 0, {"acao", "ataque"}).ajuste, 0)
+        self.ana.ph_atual = 5
+        ativar_habilidade_combate(
+            self.combate, self.ana.identificador, "Magia Não-Verbal", "Sem falar.", 2
+        )
+        self.assertEqual(self.ana.ph_atual, 3)
+        self.assertIn("sem falar", str(embed_acoes_turno(self.ana).to_dict()))
+        self.assertEqual(rolar_d20(self.ana, 0, verbal).ajuste, 0)
+        _, embed, _ = await self.atacar("Raio", self.vilao, dado=None)
+        self.assertIn("Lançado sem falar", embed.description)
+        self.assertNotIn("Travalingua", embed.description)
+        self.assertFalse(self.ana.magia_nao_verbal)
+        _, embed, _ = await self.atacar("Raio", self.vilao, dado=None)
+        self.assertIn("Travalingua", embed.description)
+
+    async def test_arma_nao_gasta_a_magia_nao_verbal(self) -> None:
+        self.ana.magia_nao_verbal = True
+        await self.atacar("Espada", self.vilao, tipo="arma")
+        self.assertTrue(self.ana.magia_nao_verbal)
 
     async def abrir_area(self, nome: str, *, total=20, mestre=True):
         self.canal = SimpleNamespace(send=AsyncMock())

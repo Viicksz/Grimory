@@ -139,17 +139,28 @@
       "gatilho": "",
       "duracao": {
         "valor": "",
-        "unidade": ""
+        "unidade": "",
+        "especial": "",
+        "fora_combate": "",
+        "em_combate": ""
       },
       "alcance": "",
       "detalhes_alcance": "",
       "alvo": "",
       "detalhes_alvo": "",
       "area": "",
-      "tipos": [],
+      "tipos": [
+        "Dano"
+      ],
+      "quem_reage": "O alvo",
+      "detalhes_quem_reage": "",
       "respostas": [],
+      "detalhes_resposta": "",
       "acumulo": "",
+      "detalhes_acumulo": "",
       "encerramento": "",
+      "encerramento_tipo": "",
+      "contramagia": [],
       "concentracao": {
         "exigida": false,
         "pericia": "Vontade",
@@ -162,7 +173,7 @@
         "reducao": ""
       },
       "dano": {
-        "inicial": "",
+        "inicial": "1d4+2",
         "tipo_inicial": "",
         "sustentado": "",
         "tipo_sustentado": "",
@@ -171,7 +182,13 @@
       "cura": {
         "formula": "",
         "recurso": "",
-        "frequencia": ""
+        "frequencia": "",
+        "continua": "",
+        "rodadas": ""
+      },
+      "efeito_combate": {
+        "condicao": "",
+        "regra": ""
       },
       "defesa": {
         "momento": "Não é defesa",
@@ -180,14 +197,11 @@
         "propriedades": []
       },
       "contra_feitico": {
-        "habilitado": true,
-        "momento": "Reversão ou tratamento",
-        "feiticos": [],
-        "propriedades": [],
-        "resultado": ""
-      }
+        "feiticos": []
+      },
+      "resposta_contrafeitico_automatica": false
     },
-    "descricao": "Projeta um poderoso feitiço de impacto capaz de danificar ou destruir objetos, sendo amplamente utilizado para abrir caminho através de obstáculos ou comprometer equipamentos durante um combate.\n**Além do dano causado ao portador, o objeto atingido perde 1 Ponto de Vida.**"
+    "descricao": "Projeta um poderoso feitiço de impacto capaz de danificar ou destruir objetos, sendo amplamente utilizado para abrir caminho através de obstáculos ou comprometer equipamentos durante um combate.\n*Além do dano causado ao portador, o objeto atingido perde 1 Ponto de Vida.*\n*Quando lançado contra roupas, acessórios ou armas, causa 1d4+2 de dano ao portador e reduz em -2 a eficácia do objeto atingido, caso se trate de uma armadura, amuleto ou arma (incluindo varinhas).*"
   },
   "Duelos/Accurate Impetum.md": {
     "perfil": {
@@ -332,80 +346,5 @@
       "revisado_em": "2026-11-04T12:01:16"
     },
     "descricao": "Permite convocar um objeto ou alvo conhecido à distância, fazendo com que ele se desloque rapidamente até o conjurador. Para que o feitiço funcione corretamente, o bruxo deve conhecer ou ter uma noção da localização geral do alvo. Quanto maior a distância, mais obstáculos existirem entre o objeto e o conjurador ou mais pesado ele for, maior será a dificuldade para atraí-lo."
-  },
-  "Encantamentos/Episkey.md": {
-    "perfil": {
-      "versao": 2,
-      "estado": "rascunho",
-      "mira": "Intuição",
-      "detalhes_mira": "",
-      "tipo_acao": "Padrão",
-      "ativacao": "Instantânea",
-      "gatilho": "",
-      "duracao": {
-        "valor": "",
-        "unidade": "",
-        "especial": "",
-        "fora_combate": "",
-        "em_combate": ""
-      },
-      "alcance": "Curto",
-      "detalhes_alcance": "",
-      "alvo": "Especial",
-      "detalhes_alvo": "Seres Vivos",
-      "area": "",
-      "tipos": [
-        "Cura"
-      ],
-      "quem_reage": "Quem está na área",
-      "detalhes_quem_reage": "",
-      "respostas": [],
-      "detalhes_resposta": "",
-      "acumulo": "",
-      "detalhes_acumulo": "",
-      "encerramento": "",
-      "encerramento_tipo": "",
-      "contramagia": [],
-      "concentracao": {
-        "exigida": false,
-        "pericia": "Vontade",
-        "cd": "Mesma CD do feitiço",
-        "gatilho": "Sempre que houver uma distração"
-      },
-      "protecao": {
-        "pv": "",
-        "cobertura": "",
-        "reducao": ""
-      },
-      "dano": {
-        "inicial": "",
-        "tipo_inicial": "",
-        "sustentado": "",
-        "tipo_sustentado": "",
-        "frequencia": ""
-      },
-      "cura": {
-        "formula": "1d4+Med de Cura",
-        "recurso": "vida",
-        "frequencia": "",
-        "continua": "",
-        "rodadas": ""
-      },
-      "efeito_combate": {
-        "condicao": "",
-        "regra": ""
-      },
-      "defesa": {
-        "momento": "Não é defesa",
-        "ajuste_cd_reacao": 0,
-        "ocasioes": "",
-        "propriedades": []
-      },
-      "contra_feitico": {
-        "feiticos": []
-      },
-      "resposta_contrafeitico_automatica": false
-    },
-    "descricao": "**Medibruxária**\nFeitiço de reparação utilizado para tratar lesões físicas leves, restaurando tecidos, fechando pequenos ferimentos e corrigindo danos estruturais em partes do corpo, como cortes superficiais, hematomas e fraturas simples. É amplamente empregado em primeiros socorros por medibruxos para estabilizar o paciente antes de tratamentos mais complexos."
   }
 }
