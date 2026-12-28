@@ -803,8 +803,8 @@ ETAPAS = (
     Etapa(
         "defesa",
         "Defesa e contra-feitiços",
-        "O que anula ou bloqueia este feitiço, e o que ele anula? Quando não houver nada, "
-        "marque isso no menu **Nenhum**.",
+        "O que anula ou bloqueia este feitiço, e o que ele anula? Cada linha de "
+        "botões é uma pergunta; quando não houver nada, responda no botão ao lado.",
         (
             "uso como defesa", "ocasiões da defesa", "feitiços que este anula",
             "feitiços que anulam este", "defesas que bloqueiam este",
@@ -1785,57 +1785,64 @@ class DefesaContraView(EtapaView):
         if "momento" in sem_resposta:
             for opcao in self.momento.options:
                 opcao.default = False
-        self.vazias = [
-            chave for chave in ("alvos", "propria", "defesas") if not _nomes_contramagia(perfil, chave)
-        ]
-        if self.vazias:
-            rotulos = {
-                "alvos": "Este feitiço não anula nenhum",
-                "propria": "Nenhum feitiço anula este",
-                "defesas": "Nenhuma defesa bloqueia este",
-            }
-            self.nenhum = discord.ui.Select(
-                placeholder="Nenhum: marque o que não existe para este feitiço",
-                min_values=0,
-                max_values=len(self.vazias),
-                options=[
-                    discord.SelectOption(
-                        label=rotulos[chave], value=chave, default=chave not in sem_resposta
-                    )
-                    for chave in self.vazias
-                ],
-                row=1,
-            )
-            self.nenhum.callback = self.marcar_nenhum
-            self.add_item(self.nenhum)
-        self._botao("Feitiços que este anula", self.escolher_anulados, 2)
-        self._botao("Feitiços que anulam este", self.escolher_contra_de, 2)
-        self._botao("Defesas que bloqueiam este", self.escolher_defesas, 2)
-        if momento != "Não é defesa":
-            self._botao("Detalhes da defesa", self.detalhes_defesa, 2)
         self.sugeridas = (defesas_sugeridas(self.sessao) if perfil.get("tipos") else None) or []
-        if self.sugeridas:
+        # Uma linha por pergunta: escolher, dizer que não há nada, remover.
+        for linha, (chave, escolher, abrir, nenhum, marcar, remover, limpar) in enumerate((
+            (
+                "alvos", "Escolher feitiços que este anula", self.escolher_anulados,
+                "Não anula nenhum", self.marcar_nao_anula,
+                "Remover dos que este anula", self.limpar_anulados,
+            ),
+            (
+                "propria", "Escolher feitiços que anulam este", self.escolher_contra_de,
+                "Nenhum anula este", self.marcar_nada_anula,
+                "Remover dos que anulam este", self.limpar_contra_de,
+            ),
+            (
+                "defesas", "Escolher defesas que bloqueiam este", self.escolher_defesas,
+                "Nenhuma defesa bloqueia", self.marcar_nenhuma_defesa,
+                "Remover das defesas", self.limpar_defesas,
+            ),
+        ), start=1):
+            falta = chave in sem_resposta
             self._botao(
-                f"✨ Defesas sugeridas ({len(self.sugeridas)})", self.ver_sugeridas, 2,
-                discord.ButtonStyle.primary,
+                escolher, abrir, linha,
+                discord.ButtonStyle.primary if falta else discord.ButtonStyle.secondary,
             )
-        if _nomes_contramagia(perfil, "alvos"):
-            self._botao("Remover dos que este anula", self.limpar_anulados, 3)
-        if _nomes_contramagia(perfil, "propria"):
-            self._botao("Remover dos que anulam este", self.limpar_contra_de, 3)
-        if _nomes_contramagia(perfil, "defesas"):
-            self._botao("Remover das defesas", self.limpar_defesas, 3)
+            if chave == "defesas" and self.sugeridas:
+                self._botao(
+                    f"✨ Defesas sugeridas ({len(self.sugeridas)})", self.ver_sugeridas, linha,
+                    discord.ButtonStyle.primary if falta else discord.ButtonStyle.secondary,
+                )
+            if _nomes_contramagia(perfil, chave):
+                self._botao(remover, limpar, linha)
+            elif falta:
+                self._botao(nenhum, marcar, linha)
+            else:
+                self._botao(f"✅ {nenhum}", marcar, linha, discord.ButtonStyle.success)
+        if momento != "Não é defesa":
+            self._botao("Detalhes da defesa", self.detalhes_defesa, 4)
 
     async def ver_sugeridas(self, interaction):
         await abrir_defesas_sugeridas(interaction, self.usuario_id, self.sessao, self.sugeridas)
 
-    async def marcar_nenhum(self, interaction):
-        marcadas = self.nenhum.values
-        self.sessao.perfil["conferidos"] = [
-            chave for chave in self.sessao.perfil.get("conferidos", []) if chave not in self.vazias
-        ]
-        self.conferir(*marcadas)
+    async def _alternar_nenhum(self, interaction, chave: str):
+        """Marca que não há nada nesta pergunta; clicar de novo desmarca."""
+        conferidos = self.sessao.perfil.get("conferidos", [])
+        if chave in conferidos:
+            self.sessao.perfil["conferidos"] = [item for item in conferidos if item != chave]
+        else:
+            self.conferir(chave)
         await self.guardar(interaction)
+
+    async def marcar_nao_anula(self, interaction):
+        await self._alternar_nenhum(interaction, "alvos")
+
+    async def marcar_nada_anula(self, interaction):
+        await self._alternar_nenhum(interaction, "propria")
+
+    async def marcar_nenhuma_defesa(self, interaction):
+        await self._alternar_nenhum(interaction, "defesas")
 
     async def selecionar_momento(self, interaction):
         self.sessao.perfil.setdefault("defesa", {})["momento"] = self.momento.values[0]

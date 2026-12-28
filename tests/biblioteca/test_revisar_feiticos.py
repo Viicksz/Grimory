@@ -303,21 +303,29 @@ class PerfilFeiticoCombateTests(unittest.TestCase):
         self.assertFalse(any(opcao.default for opcao in view.momento.options))
         self.assertNotIn("Concluir e ver resumo ▶", self._rotulos(view))
         view = self._escolher(view.momento, "Não é defesa")["view"]
-        view = self._escolher(view.nenhum, "alvos", "propria")["view"]
+        view = self._usar(self._botao(view, "Não anula nenhum").callback)["view"]
+        view = self._usar(self._botao(view, "Nenhum anula este").callback)["view"]
         self.assertEqual(pendencias(sessao.perfil), ["defesas que bloqueiam este"])
-        view = self._escolher(view.nenhum, "alvos", "propria", "defesas")["view"]
+        view = self._usar(self._botao(view, "Nenhuma defesa bloqueia").callback)["view"]
         self.assertEqual(pendencias(sessao.perfil), [])
         self.assertIn("Concluir e ver resumo ▶", self._rotulos(view))
         salvo = extrair_perfil(aplicar_perfil(FICHA, sessao.perfil))
         self.assertEqual(pendencias(salvo), [])
         # Desmarcar, ou esvaziar uma lista preenchida, faz a pergunta voltar.
-        self._escolher(view.nenhum, "alvos", "propria")
+        view = self._usar(self._botao(view, "✅ Nenhuma defesa bloqueia").callback)["view"]
         self.assertEqual(pendencias(sessao.perfil), ["defesas que bloqueiam este"])
+        self.assertIn("Nenhuma defesa bloqueia", self._rotulos(view))
         cheio = normalizar_perfil({**perfil_completo(), "bloqueio": ["Protego"]})
         self.assertEqual(pendencias(cheio), [])
         self.assertEqual(
             pendencias({**cheio, "bloqueio": []}), ["defesas que bloqueiam este"]
         )
+
+    def test_lista_com_nomes_esconde_o_botao_nenhum(self) -> None:
+        rotulos = self._rotulos(DefesaContraView(1, self._sessao(bloqueio=["Protego"])))
+        self.assertIn("Remover das defesas", rotulos)
+        self.assertFalse([item for item in rotulos if "Nenhuma defesa" in item])
+        self.assertEqual(len(rotulos), len(set(rotulos)))
 
     def test_defesas_sugeridas_sao_aceitas_sem_perder_as_escolhidas_a_mao(self) -> None:
         sessao = self._sessao(bloqueio=["Escudo Meu"])
@@ -375,7 +383,10 @@ class PerfilFeiticoCombateTests(unittest.TestCase):
         sessao = self._sessao()
         sessao.perfil["defesa"]["momento"] = "Reação"
         rotulos = self._rotulos(DefesaContraView(1, sessao))
-        for esperado in ("Detalhes da defesa", "Feitiços que este anula", "Feitiços que anulam este"):
+        for esperado in (
+            "Detalhes da defesa", "Escolher feitiços que este anula",
+            "Escolher feitiços que anulam este",
+        ):
             self.assertIn(esperado, rotulos)
 
     def test_defesas_que_bloqueiam_ficam_separadas_dos_contra_feiticos(self) -> None:
@@ -391,7 +402,7 @@ class PerfilFeiticoCombateTests(unittest.TestCase):
         ficha = "\n".join(propriedades_magicas(sessao.perfil, "Teste"))
         self.assertIn("Defesas contra Teste: Protego Totalum, Protego", ficha)
         rotulos = self._rotulos(DefesaContraView(1, sessao))
-        for esperado in ("Defesas que bloqueiam este", "Remover das defesas"):
+        for esperado in ("Escolher defesas que bloqueiam este", "Remover das defesas"):
             self.assertIn(esperado, rotulos)
 
     def test_escolher_e_remover_uma_defesa_pelas_telas(self) -> None:
