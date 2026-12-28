@@ -25,7 +25,7 @@ from comandos.biblioteca.revisar_feiticos import (
     grupos_revisao,
     sincronizar_feiticos_completos,
 )
-from comandos.biblioteca.executar import criar_embeds_entrada
+from comandos.biblioteca.executar import SEPARADOR_EMBEDS, criar_embeds_entrada
 from utils.fichas.publicacao_fichas import ErroPublicacaoFicha
 from utils.geral.biblioteca import interpretar_markdown
 from utils.jogo.leitura_feiticos import sugerir_opcoes
@@ -511,6 +511,16 @@ class PerfilFeiticoCombateTests(unittest.TestCase):
         self.assertEqual(embeds[0].fields[0].name, TITULO_PROPRIEDADES)
         self.assertTrue(embeds[0].fields[0].value.startswith("`Tipo de Feitiço: Lampejo.`"))
         self.assertNotIn("GRIMORY_COMBATE", embeds[0].description)
+
+    def test_propriedades_vem_antes_dos_campos_em_ficha_com_varios_quadros(self) -> None:
+        entrada = interpretar_markdown(aplicar_perfil(FICHA, perfil_completo()))
+        entrada.descricao = f"Primeiro quadro.\n{SEPARADOR_EMBEDS}\nSegundo quadro."
+        embeds = criar_embeds_entrada(entrada, "feitico", "Teste")
+        self.assertEqual(len(embeds), 2)
+        self.assertEqual(embeds[0].fields, [])
+        nomes = [campo.name for campo in embeds[1].fields]
+        self.assertEqual(nomes[0], TITULO_PROPRIEDADES)
+        self.assertIn("Categoria:", nomes[1:])
 
     def test_sincronizacao_em_lote_le_cada_thread_uma_unica_vez(self) -> None:
         class Canal:

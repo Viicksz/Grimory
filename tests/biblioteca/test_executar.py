@@ -1,14 +1,21 @@
+import tempfile
 import unittest
+from pathlib import Path
+from unicodedata import normalize
+from unittest.mock import patch
 
 from comandos.biblioteca.executar import (
     GrupoIndice,
     ItemIndice,
     agrupar_embeds_indice,
+    buscar_nomes_execucao,
+    chave_ordenacao_item,
     criar_embeds_indice,
     destino_grupo_indice,
+    localizar_links_oficiais,
     organizar_lotes_indice,
 )
-from utils.geral.biblioteca import EntradaBiblioteca
+from utils.geral.biblioteca import BibliotecaCategoria, EntradaBiblioteca
 from utils.geral.biblioteca import normalizar_rotulo
 
 
@@ -22,6 +29,54 @@ def item(numero: int) -> ItemIndice:
         ),
         tipo="feitico",
     )
+
+
+class BuscaSemAcentosTests(unittest.TestCase):
+    def test_conjuracao_e_achada_com_ou_sem_acento(self) -> None:
+        for forma in ("NFC", "NFD"):
+            with self.subTest(forma=forma), tempfile.TemporaryDirectory() as pasta:
+                arquivo = Path(pasta) / f"{normalize(forma, 'Conjuração')}.md"
+                arquivo.write_text("# Conjuração\n\nCategoria:\nTransfiguração\n", encoding="utf-8")
+                biblioteca = BibliotecaCategoria("teste")
+                biblioteca.pasta = Path(pasta)
+                with patch("comandos.biblioteca.executar.feiticos", biblioteca):
+                    for termo in ("conj", "conjuracao", "Conjuração", normalize("NFD", "conjuração")):
+                        self.assertIn(arquivo.stem, buscar_nomes_execucao(termo))
+                        self.assertIn(arquivo.stem, biblioteca.buscar_nomes(termo))
+                    self.assertEqual(biblioteca.encontrar_arquivo("conjuracao"), arquivo)
+                    self.assertEqual(biblioteca.encontrar_arquivo("Conjuração"), arquivo)
+
+
+class MecanicasTransfiguracaoTests(unittest.IsolatedAsyncioTestCase):
+    NOMES = (
+        "Transfiguração Verdadeira",
+        "Transfiguração Física",
+        "Conjuração",
+        "Desconjuração",
+        "Reconjuração",
+    )
+
+    def itens(self) -> list[ItemIndice]:
+        return [
+            ItemIndice(nome, EntradaBiblioteca(nome, "", {}), "feitico")
+            for nome in reversed(self.NOMES)
+        ]
+
+    def test_ordem_das_mecanicas(self) -> None:
+        ordenados = sorted(
+            self.itens(), key=lambda item: chave_ordenacao_item("Transfiguração", item)
+        )
+        self.assertEqual(tuple(item.nome for item in ordenados), self.NOMES)
+
+    async def test_todas_as_mecanicas_tem_link(self) -> None:
+        grupo = GrupoIndice("Transfiguração", self.itens())
+        with patch("comandos.biblioteca.executar.carregar_destinos_fichas", return_value={}):
+            links = await localizar_links_oficiais(None, "Transfiguração", [grupo])
+        descricao = criar_embeds_indice("Transfiguração", [grupo], 1, links)[0].description
+        for nome in self.NOMES:
+            self.assertIn(f"[{nome}](https://discord.com/channels/", descricao)
+        self.assertEqual(descricao.count("/1516225214160179353"), 3)
+        self.assertEqual(descricao.count("/1516225226243964989"), 2)
 
 
 class IndiceExecucaoLinksTests(unittest.TestCase):

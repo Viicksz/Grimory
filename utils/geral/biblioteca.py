@@ -36,14 +36,14 @@ class BibliotecaCategoria:
         return [arquivo.stem for arquivo in self.listar_arquivos()]
 
     def buscar_nomes(self, termo: str = "") -> list[str]:
-        termo_normalizado = termo.casefold().strip()
+        termo_normalizado = normalizar_rotulo(termo)
         nomes = self.listar_nomes()
 
         if termo_normalizado:
             nomes = [
                 nome
                 for nome in nomes
-                if termo_normalizado in nome.casefold()
+                if termo_normalizado in normalizar_rotulo(nome)
             ]
 
         return nomes[:LIMITE_AUTOCOMPLETE_DISCORD]
@@ -53,6 +53,12 @@ class BibliotecaCategoria:
 
         for arquivo in self.listar_arquivos():
             if arquivo.stem.casefold() == nome_normalizado:
+                return arquivo
+
+        # Sem nome idêntico, aceita o que foi digitado sem acentos.
+        nome_sem_acentos = normalizar_rotulo(nome)
+        for arquivo in self.listar_arquivos():
+            if normalizar_rotulo(arquivo.stem) == nome_sem_acentos:
                 return arquivo
 
         return None

@@ -110,6 +110,18 @@ ORDEM_RITUAIS = {
     "consagracao profana": 5,
     "apoteose": 6,
 }
+# Ficam juntas em duas mensagens da thread, sem título próprio que permita achá-las.
+_THREAD_TRANSFIGURACAO = "https://discord.com/channels/935603393710424084/1030272550154022994"
+LINKS_MECANICAS_TRANSFIGURACAO = {
+    "transfiguracao verdadeira": f"{_THREAD_TRANSFIGURACAO}/1516225214160179353",
+    "transfiguracao fisica": f"{_THREAD_TRANSFIGURACAO}/1516225214160179353",
+    "conjuracao": f"{_THREAD_TRANSFIGURACAO}/1516225214160179353",
+    "desconjuracao": f"{_THREAD_TRANSFIGURACAO}/1516225226243964989",
+    "reconjuracao": f"{_THREAD_TRANSFIGURACAO}/1516225226243964989",
+}
+ORDEM_MECANICAS_TRANSFIGURACAO = {
+    nome: ordem for ordem, nome in enumerate(LINKS_MECANICAS_TRANSFIGURACAO, 1)
+}
 VERTENTES_MALDICOES = {
     "maldicoes imperdoaveis",
     "maldicoes de sangue",
@@ -211,18 +223,19 @@ def nomes_indices() -> list[str]:
 
 
 def buscar_nomes_execucao(termo: str = "") -> list[str]:
-    termo_normalizado = termo.casefold().strip()
+    # "conjuracao" também deve achar "Conjuração".
+    termo_normalizado = normalizar_rotulo(termo)
     nomes_por_chave: dict[str, str] = {}
 
     for nome in nomes_indices():
-        if termo_normalizado and termo_normalizado not in nome.casefold():
+        if termo_normalizado and termo_normalizado not in normalizar_rotulo(nome):
             continue
 
         nomes_por_chave.setdefault(nome.casefold(), nome)
 
     for biblioteca in (bindrunes, runas, feiticos):
         for nome in biblioteca.listar_nomes():
-            if termo_normalizado and termo_normalizado not in nome.casefold():
+            if termo_normalizado and termo_normalizado not in normalizar_rotulo(nome):
                 continue
 
             nomes_por_chave.setdefault(nome.casefold(), nome)
@@ -325,7 +338,8 @@ def criar_embeds_entrada(
         normalizar_rotulo(campos_por_rotulo.get("vertente", ""))
         == "magia ritualistica"
     )
-    embed_campos = embeds[0]
+    # Nos feitiços longos, todos os campos ficam juntos no último quadro.
+    embed_campos = embeds[0] if eh_runa else embeds[-1]
 
     if eh_ritualistica:
         embed_campos = discord.Embed(color=cor)
@@ -333,7 +347,7 @@ def criar_embeds_entrada(
 
     if not eh_runa:
         for indice, valor in enumerate(propriedades_magicas(entrada.perfil_combate, nome)):
-            embeds[-1].add_field(
+            embed_campos.add_field(
                 name=TITULO_PROPRIEDADES if indice == 0 else "\u200b",
                 value=valor,
                 inline=False,
@@ -403,6 +417,10 @@ def chave_ordenacao_grupo(titulo: str) -> tuple[int, str]:
 def chave_ordenacao_item(grupo: str, item: ItemIndice) -> tuple[int, str]:
     if normalizar_rotulo(grupo) == "magia ritualistica":
         ordem = ORDEM_RITUAIS.get(normalizar_rotulo(item.nome), 99)
+        return ordem, item.nome.casefold()
+
+    if normalizar_rotulo(grupo) == "transfiguracao":
+        ordem = ORDEM_MECANICAS_TRANSFIGURACAO.get(normalizar_rotulo(item.nome), 99)
         return ordem, item.nome.casefold()
 
     return 99, item.nome.casefold()
@@ -645,15 +663,31 @@ def titulos_publicados(mensagem: discord.Message) -> set[str]:
     return titulos
 
 
+def links_mecanicas_transfiguracao(
+    grupos: list[GrupoIndice],
+) -> dict[tuple[str, str], str]:
+    links = {}
+    for grupo in grupos:
+        chave_grupo = normalizar_rotulo(grupo.titulo)
+        if chave_grupo != "transfiguracao":
+            continue
+        for item in grupo.itens:
+            chave_item = normalizar_rotulo(item.nome)
+            if chave_item in LINKS_MECANICAS_TRANSFIGURACAO:
+                links[(chave_grupo, chave_item)] = LINKS_MECANICAS_TRANSFIGURACAO[chave_item]
+    return links
+
+
 async def localizar_links_oficiais(
     bot: commands.Bot,
     titulo_indice: str,
     grupos: list[GrupoIndice],
 ) -> dict[tuple[str, str], str]:
+    links = links_mecanicas_transfiguracao(grupos)
     try:
         destinos = carregar_destinos_fichas()
     except ErroPublicacaoFicha:
-        return {}
+        return links
 
     esperados_por_thread: dict[int, dict[str, list[tuple[str, str]]]] = defaultdict(
         lambda: defaultdict(list)
@@ -671,7 +705,6 @@ async def localizar_links_oficiais(
             for nome in nomes:
                 esperados_por_thread[thread_id][nome].append(chave_item)
 
-    links: dict[tuple[str, str], str] = {}
     for thread_id, esperados in esperados_por_thread.items():
         canal = bot.get_channel(thread_id)
         if canal is None:
@@ -715,7 +748,10 @@ class Executar(commands.Cog):
 
         if entrada is not None:
             embeds = criar_embeds_entrada(entrada, tipo_entrada, nome)
-            await interaction.response.send_message(embeds=embeds)
+            primeira, *demais = agrupar_embeds_indice(embeds)
+            await interaction.response.send_message(embeds=primeira)
+            for grupo in demais:
+                await interaction.followup.send(embeds=grupo)
             return
 
         indice = criar_grupos_indice(nome)
