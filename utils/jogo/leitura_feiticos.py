@@ -160,8 +160,12 @@ def ler_mecanicas(descricao: str) -> tuple[dict[str, Any], list[str]]:
     )
     if pv or cobertura:
         perfil["protecao"] = {"pv": pv.group(1) if pv else "", "cobertura": cobertura.rstrip(".")}
-        perfil["tipos"].append("Proteção")
-        achados.append(f"barreira com {pv.group(1)} PV" if pv else "proteção")
+        # O PV também pode ser de um animal, um clone ou uma jaula.
+        if cobertura or re.search(r"escudo|barreira|redoma|parede|muro|defesa|prote[gç]", descricao, re.IGNORECASE):
+            perfil["tipos"].append("Proteção")
+            achados.append(f"barreira com {pv.group(1)} PV" if pv else "proteção")
+        else:
+            achados.append(f"{pv.group(1)} PV")
 
     # A duração da cura contínua não é a do feitiço.
     texto_duracao = texto if not cura else ""
@@ -196,6 +200,8 @@ def ler_mecanicas(descricao: str) -> tuple[dict[str, Any], list[str]]:
             perfil["detalhes_resposta"] = reacao[:300]
         if "Percepção" in perfil["respostas"]:
             perfil["quem_reage"] = "Quem observa o alvo"
+        elif perfil["respostas"]:
+            perfil["quem_reage"] = "O alvo"
 
     condicao, regra_efeito = "", ""
     for regra in regras:

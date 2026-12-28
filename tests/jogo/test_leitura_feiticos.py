@@ -14,7 +14,7 @@ class LeituraFeiticosTests(unittest.TestCase):
 
     def test_sugestoes_vem_do_que_esta_escrito(self) -> None:
         sugestoes = sugerir_opcoes(
-            "Conjura um lampejo.\n**PV: 4**\n**Duração de 1d4+2 rodadas**"
+            "Conjura um lampejo que vira um escudo.\n**PV: 4**\n**Duração de 1d4+2 rodadas**"
         )
         self.assertEqual(
             {menu: list(opcoes) for menu, opcoes in sugestoes.items()},

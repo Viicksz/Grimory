@@ -17,6 +17,7 @@ from comandos.jogo.combate import (
     BarreiraAtaqueView,
     TipoAtaqueView,
     _ajuste_cd_reacao,
+    _eh_defesa,
     _menus_de_reacao,
     _reacoes_ao_feitico,
     CategoriaFeiticoCombateView,
@@ -585,6 +586,16 @@ class FluxoDiscordTests(unittest.IsolatedAsyncioTestCase):
             await menu.callback(interacao)
         aberta = interacao.response.edit_message.await_args.kwargs["view"]
         self.assertEqual((aberta.nome, aberta.cd, aberta.defesa), ("Muralha", 29, True))
+
+    async def test_pv_so_indica_defesa_se_a_ficha_fala_em_proteger(self) -> None:
+        for nome, texto, defesa in (
+            ("Specullum", "Desvia feitiços básicos.", True),
+            ("Escudo Novo", "Ergue um escudo.\n**PV: 4.**", True),
+            ("Lupus Ferinus", "Conjura um lobo que ataca.\n**PV: 4.**", False),
+        ):
+            with self.subTest(nome=nome):
+                item = SimpleNamespace(nome=nome, entrada=EntradaBiblioteca(nome, texto, {}))
+                self.assertEqual(_eh_defesa(item), defesa)
 
     async def test_so_bruxos_e_mesticos_usam_feiticos(self) -> None:
         self.ana.acao_padrao_usada = False

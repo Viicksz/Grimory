@@ -26,6 +26,7 @@ from utils.jogo.feiticos_combate import (
     QUEM_REAGE,
     RESPOSTAS,
     TIPOS_ACAO,
+    TIPOS_COM_EFEITO,
     TIPOS_EFEITO,
     UNIDADES_DURACAO,
     descricao_publica,
@@ -36,10 +37,12 @@ from utils.jogo.feiticos_combate import (
     normalizar_perfil,
     pendencias,
     perfil_vazio,
+    perguntas_sem_resposta,
     salvar_revisao,
     separar_regras,
 )
 from utils.jogo.leitura_feiticos import ler_mecanicas, sugerir_opcoes, sugestao_reacao
+from utils.jogo.sugestao_defesas import Sugestao, analisar_ataque, eh_hostil, sugerir_defesas
 from utils.jogo.usos_feiticos import entender_uso
 from utils.fichas.publicacao_fichas import (
     ErroPublicacaoFicha,
@@ -176,6 +179,8 @@ class SessaoFeitico:
     lido_da_ficha: tuple[str, ...] = ()
     # Menu -> opção indicada pela ficha -> motivo.
     sugestoes: dict[str, dict[str, str]] = field(default_factory=dict)
+    # Nomes da biblioteca e o que as defesas revisadas bloqueiam, lidos uma vez.
+    defesas_lidas: tuple[list[str], dict[str, list[str]]] | None = None
 
     @classmethod
     def carregar(cls, arquivo: Path, categoria: str) -> "SessaoFeitico":
@@ -769,14 +774,20 @@ ETAPAS = (
         "efeito",
         "O que o feitiço faz",
         "Marque um ou mais tipos. Os botões para preencher dano, cura, proteção e efeito aparecem conforme os tipos.",
-        ("tipo de efeito", "dano", "cura", "proteção"),
+        (
+            "tipo de efeito", "dano", "cura", "proteção", "efeito no combate",
+            "se tem mais de um uso",
+        ),
     ),
     Etapa(
         "reacao",
         "Quem reage e como",
         "Quem tenta resistir ao feitiço nem sempre é o alvo. Primeiro diga quem reage, "
         "depois como essa pessoa pode reagir.",
-        ("resposta do alvo", "descrição da resposta especial", "quem reage ao feitiço"),
+        (
+            "quem reage", "resposta do alvo", "descrição da resposta especial",
+            "quem reage ao feitiço",
+        ),
     ),
     Etapa(
         "duracao",
@@ -792,14 +803,14 @@ ETAPAS = (
     Etapa(
         "defesa",
         "Defesa e contra-feitiços",
-        "Etapa opcional: se nada aqui se aplica ao feitiço, pode seguir.",
-        ("ocasiões da defesa",),
+        "O que anula ou bloqueia este feitiço, e o que ele anula? Quando não houver nada, "
+        "marque isso no menu **Nenhum**.",
+        (
+            "uso como defesa", "ocasiões da defesa", "feitiços que este anula",
+            "feitiços que anulam este", "defesas que bloqueiam este",
+        ),
     ),
 )
-
-
-# Tipos que deixam uma condição no alvo, como paralisia ou bônus.
-TIPOS_COM_EFEITO = {"Buff", "Debuff", "Controle"}
 
 
 def indice_etapa(chave: str) -> int:
@@ -822,6 +833,7 @@ def _com_detalhes(valor: Any, detalhes: Any = "") -> str:
 def linhas_da_etapa(sessao: SessaoFeitico, chave: str) -> list[str]:
     """Mostra, em poucas linhas, o que já foi escolhido em uma etapa."""
     perfil = normalizar_perfil(sessao.perfil)
+    sem_resposta = perguntas_sem_resposta(perfil)
     if chave == "lancamento":
         detalhes = perfil.get("detalhes_mira") if perfil.get("mira") == "Especial" else ""
         linhas = [
@@ -843,6 +855,8 @@ def linhas_da_etapa(sessao: SessaoFeitico, chave: str) -> list[str]:
         linhas = [f"Tipos: {_com_detalhes(', '.join(perfil.get('tipos', [])))}"]
         if perfil["usos"]:
             linhas.append(f"Usos: **{'; '.join(uso['nome'] for uso in perfil['usos'])}**")
+        else:
+            linhas.append(f"Usos: **{'--' if 'usos' in sem_resposta else 'Só um'}**")
         dano = perfil.get("dano", {})
         for rotulo, valor, tipo in (
             ("Dano inicial", "inicial", "tipo_inicial"),
@@ -863,7 +877,9 @@ def linhas_da_etapa(sessao: SessaoFeitico, chave: str) -> list[str]:
             partes = [parte for parte in (efeito.get("condicao"), efeito.get("regra")) if parte]
             linhas.append(f"Efeito no combate: **{' — '.join(partes)}**")
         elif set(perfil.get("tipos", [])) & TIPOS_COM_EFEITO:
-            linhas.append("Efeito no combate: **--** (recomendado, para o combate poder usar)")
+            linhas.append(
+                f"Efeito no combate: **{'--' if 'efeito' in sem_resposta else 'Nenhum'}**"
+            )
         protecao = perfil.get("protecao", {})
         partes = [
             f"{rotulo} {protecao[campo]}".strip()
@@ -897,11 +913,19 @@ def linhas_da_etapa(sessao: SessaoFeitico, chave: str) -> list[str]:
     defesa = perfil.get("defesa", {})
     propriedades = ", ".join(defesa.get("propriedades", [])) or defesa.get("ocasioes", "")
     momento = defesa.get("momento") or "Não é defesa"
+    if "momento" in sem_resposta:
+        momento = ""
+
+    def nomes(destino: str, vazio: str = "Nenhum") -> str:
+        return "--" if destino in sem_resposta else (
+            ", ".join(_nomes_contramagia(perfil, destino)) or vazio
+        )
+
     return [
         f"Uso como defesa: {_com_detalhes(momento, propriedades if momento != 'Não é defesa' else '')}",
-        f"Este feitiço anula: **{', '.join(_nomes_contramagia(perfil, 'alvos')) or 'Nenhum'}**",
-        f"É anulado por: **{', '.join(_nomes_contramagia(perfil, 'propria')) or 'Nenhum'}**",
-        f"É bloqueado por: **{', '.join(_nomes_contramagia(perfil, 'defesas')) or 'Nenhuma defesa'}**",
+        f"Este feitiço anula: **{nomes('alvos')}**",
+        f"É anulado por: **{nomes('propria')}**",
+        f"É bloqueado por: **{nomes('defesas', 'Nenhuma defesa')}**",
     ]
 
 
@@ -920,8 +944,56 @@ MENUS_SUGERIDOS = {
 }
 
 
+def _defesas_revisadas() -> dict[str, list[str]]:
+    """O que cada defesa já revisada diz bloquear, no campo "Ataques que bloqueia"."""
+    escritas: dict[str, list[str]] = {}
+    for arquivo in PASTA_FEITICOS.rglob("*.md"):
+        try:
+            perfil = extrair_perfil(arquivo.read_text(encoding="utf-8"))
+        except (OSError, ValueError, json.JSONDecodeError):
+            continue
+        if perfil and perfil["defesa"].get("momento") != "Não é defesa":
+            escritas[arquivo.stem] = list(perfil["defesa"].get("propriedades", []))
+    return escritas
+
+
+def defesas_sugeridas(sessao: SessaoFeitico) -> list[Sugestao] | None:
+    """Defesas cabíveis pelo que já foi escolhido; ``None`` se o feitiço não é um ataque."""
+    try:
+        pasta = sessao.arquivo.parent.relative_to(PASTA_FEITICOS).as_posix()
+        campos = interpretar_markdown(sessao.arquivo.read_text(encoding="utf-8")).campos
+    except (OSError, ValueError):
+        pasta, campos = sessao.categoria, {}
+    if not eh_hostil(sessao.perfil, pasta):
+        return None
+    ataque = analisar_ataque(
+        sessao.arquivo.stem, pasta, campos.get("Grau de dificuldade", ""),
+        sessao.descricao, sessao.perfil,
+    )
+    if sessao.defesas_lidas is None:
+        # Ler a biblioteca inteira a cada clique pesaria no servidor.
+        nomes = [arquivo.stem for arquivo in PASTA_FEITICOS.rglob("*.md")]
+        sessao.defesas_lidas = (nomes, _defesas_revisadas())
+    return sugerir_defesas(ataque, *sessao.defesas_lidas)
+
+
+def linhas_defesas_sugeridas(sessao: SessaoFeitico) -> list[str]:
+    if not sessao.perfil.get("tipos"):
+        return ["Defesas: escolha antes o que o feitiço faz, na etapa 3."]
+    sugeridas = defesas_sugeridas(sessao)
+    if sugeridas is None:
+        return ["Defesas: **Nenhuma** (pelos tipos marcados, ele não ataca ninguém)"]
+    linhas = []
+    for rotulo, certa in (("Defesas que bloqueiam", True), ("Talvez, você decide", False)):
+        nomes = [item.nome for item in sugeridas if item.certa is certa]
+        if nomes:
+            linhas.append(f"{rotulo}: **{', '.join(nomes)}**")
+    return linhas or ["Defesas: **Nenhuma** (nenhuma ficha de defesa cobre este tipo de ataque)"]
+
+
 def linhas_sugestoes(sessao: SessaoFeitico, chave: str) -> list[str]:
-    return [
+    defesas = linhas_defesas_sugeridas(sessao) if chave == "defesa" else []
+    return defesas + [
         f"{rotulo}: **{opcao}** ({motivo[0].lower()}{motivo[1:]})"
         for menu, rotulo in MENUS_SUGERIDOS.get(chave, ())
         for opcao, motivo in sessao.sugestoes.get(menu, {}).items()
@@ -961,7 +1033,7 @@ def embeds_etapa(sessao: SessaoFeitico, chave: str) -> list[discord.Embed]:
     )
     situacao.add_field(
         name="Situação",
-        value="🟡 Falta: " + ", ".join(faltas) if faltas else "✅ Etapa completa",
+        value=_resumir("🟡 Falta: " + ", ".join(faltas), 1024) if faltas else "✅ Etapa completa",
         inline=False,
     )
     situacao.set_footer(text="Cada escolha é guardada na hora. Use os botões para mudar de etapa.")
@@ -1180,10 +1252,14 @@ class EtapaView(ViewPrivada):
         self.sessao = sessao
         self.montar()
         indice = indice_etapa(self.chave)
+        falta = bool(faltas_da_etapa(sessao.perfil, ETAPAS[indice]))
         if indice:
             self._botao("◀ Anterior", self.anterior, 4)
         if indice + 1 < len(ETAPAS):
-            self._botao("Próxima ▶", self.proxima, 4, discord.ButtonStyle.primary)
+            self._botao(
+                "Próxima ▶", self.proxima, 4, discord.ButtonStyle.primary, disabled=falta
+            )
+        if falta or indice + 1 < len(ETAPAS):
             self._botao("Ver resumo", self.resumo, 4)
         else:
             self._botao("Concluir e ver resumo ▶", self.resumo, 4, discord.ButtonStyle.primary)
@@ -1218,8 +1294,8 @@ class EtapaView(ViewPrivada):
         self.add_item(seletor)
         return seletor
 
-    def _botao(self, label, callback, row, style=discord.ButtonStyle.secondary):
-        botao = discord.ui.Button(label=label, style=style, row=row)
+    def _botao(self, label, callback, row, style=discord.ButtonStyle.secondary, disabled=False):
+        botao = discord.ui.Button(label=label, style=style, row=row, disabled=disabled)
         botao.callback = callback
         self.add_item(botao)
 
@@ -1246,6 +1322,12 @@ class EtapaView(ViewPrivada):
             )
             return
         await abrir_etapa(interaction, self.usuario_id, self.sessao, self.chave)
+
+    def conferir(self, *chaves: str) -> None:
+        """Registra que quem revisa respondeu estas perguntas, mesmo com "nenhum"."""
+        self.sessao.perfil["conferidos"] = [
+            *self.sessao.perfil.get("conferidos", []), *chaves
+        ]
 
     async def anterior(self, interaction):
         await self._mudar(interaction, -1)
@@ -1398,11 +1480,24 @@ class TiposFeiticoView(EtapaView):
                 self._botao_valores(f"Valores de {tipo}", modal)
         if TIPOS_COM_EFEITO & set(atuais):
             self._botao_valores("Efeito no combate", EfeitoModal)
+        sem_resposta = perguntas_sem_resposta(self.sessao.perfil)
         quantidade = len(self.sessao.perfil.get("usos", []))
         self._botao(
             f"Usos diferentes ({quantidade})" if quantidade else "Tem mais de um uso?",
             self.abrir_usos, 2,
         )
+        if "usos" in sem_resposta:
+            self._botao("Só tem um uso", self.so_um_uso, 2)
+        if "efeito" in sem_resposta:
+            self._botao("Nenhum efeito no combate", self.nenhum_efeito, 2)
+
+    async def so_um_uso(self, interaction):
+        self.conferir("usos")
+        await self.guardar(interaction)
+
+    async def nenhum_efeito(self, interaction):
+        self.conferir("efeito")
+        await self.guardar(interaction)
 
     async def abrir_usos(self, interaction):
         await abrir_usos(interaction, self.usuario_id, self.sessao)
@@ -1584,10 +1679,14 @@ class ReacaoView(EtapaView):
         self.sessao.perfil["quem_reage"] = self.quem.values[0]
         if self.quem.values[0] != "Outro":
             self.sessao.perfil["detalhes_quem_reage"] = ""
+        if self.quem.values[0] == "Ninguém":
+            self.sessao.perfil["respostas"] = ["Nenhuma"]
+            self.conferir("respostas")
         await self.guardar(interaction, {"quem reage ao feitiço": "detalhes_quem_reage"})
 
     async def selecionar_respostas(self, interaction):
         self.sessao.perfil["respostas"] = list(self.respostas.values)
+        self.conferir("respostas")
         await self.guardar(interaction, {"descrição da resposta especial": "detalhes_resposta"})
 
 
@@ -1682,11 +1781,44 @@ class DefesaContraView(EtapaView):
             "Pode ser usado como defesa?", MOMENTOS_DEFESA, momento, 0, self.selecionar_momento,
             menu="momento",
         )
-        if momento != "Não é defesa":
-            self._botao("Detalhes da defesa", self.detalhes_defesa, 1)
+        sem_resposta = perguntas_sem_resposta(perfil)
+        if "momento" in sem_resposta:
+            for opcao in self.momento.options:
+                opcao.default = False
+        self.vazias = [
+            chave for chave in ("alvos", "propria", "defesas") if not _nomes_contramagia(perfil, chave)
+        ]
+        if self.vazias:
+            rotulos = {
+                "alvos": "Este feitiço não anula nenhum",
+                "propria": "Nenhum feitiço anula este",
+                "defesas": "Nenhuma defesa bloqueia este",
+            }
+            self.nenhum = discord.ui.Select(
+                placeholder="Nenhum: marque o que não existe para este feitiço",
+                min_values=0,
+                max_values=len(self.vazias),
+                options=[
+                    discord.SelectOption(
+                        label=rotulos[chave], value=chave, default=chave not in sem_resposta
+                    )
+                    for chave in self.vazias
+                ],
+                row=1,
+            )
+            self.nenhum.callback = self.marcar_nenhum
+            self.add_item(self.nenhum)
         self._botao("Feitiços que este anula", self.escolher_anulados, 2)
         self._botao("Feitiços que anulam este", self.escolher_contra_de, 2)
         self._botao("Defesas que bloqueiam este", self.escolher_defesas, 2)
+        if momento != "Não é defesa":
+            self._botao("Detalhes da defesa", self.detalhes_defesa, 2)
+        self.sugeridas = (defesas_sugeridas(self.sessao) if perfil.get("tipos") else None) or []
+        if self.sugeridas:
+            self._botao(
+                f"✨ Defesas sugeridas ({len(self.sugeridas)})", self.ver_sugeridas, 2,
+                discord.ButtonStyle.primary,
+            )
         if _nomes_contramagia(perfil, "alvos"):
             self._botao("Remover dos que este anula", self.limpar_anulados, 3)
         if _nomes_contramagia(perfil, "propria"):
@@ -1694,8 +1826,20 @@ class DefesaContraView(EtapaView):
         if _nomes_contramagia(perfil, "defesas"):
             self._botao("Remover das defesas", self.limpar_defesas, 3)
 
+    async def ver_sugeridas(self, interaction):
+        await abrir_defesas_sugeridas(interaction, self.usuario_id, self.sessao, self.sugeridas)
+
+    async def marcar_nenhum(self, interaction):
+        marcadas = self.nenhum.values
+        self.sessao.perfil["conferidos"] = [
+            chave for chave in self.sessao.perfil.get("conferidos", []) if chave not in self.vazias
+        ]
+        self.conferir(*marcadas)
+        await self.guardar(interaction)
+
     async def selecionar_momento(self, interaction):
         self.sessao.perfil.setdefault("defesa", {})["momento"] = self.momento.values[0]
+        self.conferir("momento")
         if "ocasiões da defesa" in pendencias(self.sessao.perfil):
             self.sessao.salvar_rascunho()
             await self.detalhes_defesa(interaction)
@@ -1739,6 +1883,95 @@ class DefesaContraView(EtapaView):
 
     async def limpar_defesas(self, interaction):
         await abrir_limpeza_contramagia(interaction, self.usuario_id, self.sessao, "defesas")
+
+
+def embed_defesas_sugeridas(sessao: SessaoFeitico, sugeridas: list[Sugestao]) -> discord.Embed:
+    embed = embed_painel(
+        f"✨ Defesas sugeridas — {sessao.arquivo.stem}"[:256],
+        f"{_estado_selecao_contramagia(sessao, None, 'defesas')}\n"
+        "Li o que a ficha de cada defesa diz. Marque no menu as que você aceita.",
+    )
+    for titulo, certa in (("A ficha confirma", True), ("Talvez, você decide", False)):
+        linhas = [f"**{item.nome}**: {item.motivo}." for item in sugeridas if item.certa is certa]
+        # Um campo do Discord aceita 1024 caracteres.
+        for inicio in range(0, len(linhas), 8):
+            embed.add_field(
+                name=titulo if not inicio else "\u200b",
+                value=_resumir("\n".join(linhas[inicio:inicio + 8]), 1024),
+                inline=False,
+            )
+    return embed
+
+
+async def abrir_defesas_sugeridas(
+    interaction, usuario_id: int, sessao: SessaoFeitico, sugeridas: list[Sugestao]
+) -> None:
+    await interaction.response.edit_message(
+        content=None,
+        embeds=[embed_defesas_sugeridas(sessao, sugeridas)],
+        view=DefesasSugeridasView(usuario_id, sessao, sugeridas),
+    )
+
+
+class DefesasSugeridasView(ViewPrivada):
+    """Mostra as defesas sugeridas e guarda na hora as que a pessoa aceitar."""
+
+    def __init__(self, usuario_id: int, sessao: SessaoFeitico, sugeridas: list[Sugestao]):
+        super().__init__(usuario_id)
+        self.sessao, self.sugeridas = sessao, sugeridas[:LIMITE_SELETOR]
+        atuais = _nomes_contramagia(sessao.perfil, "defesas")
+        self.menu = discord.ui.Select(
+            placeholder="Marque as defesas que bloqueiam este feitiço",
+            min_values=0,
+            max_values=len(self.sugeridas),
+            options=[
+                discord.SelectOption(
+                    label=item.nome[:100], value=item.nome, default=item.nome in atuais,
+                    emoji="✨" if item.certa else None, description=item.motivo[:100],
+                )
+                for item in self.sugeridas
+            ],
+            row=0,
+        )
+        self.menu.callback = self.selecionar
+        self.add_item(self.menu)
+        certas = [item.nome for item in self.sugeridas if item.certa]
+        if set(certas) - set(atuais):
+            self._botao(
+                f"Aceitar as confirmadas ({len(certas)})", self.aceitar_certas,
+                discord.ButtonStyle.success,
+            )
+        self._botao("Voltar à etapa", self.voltar)
+
+    def _botao(self, label, callback, style=discord.ButtonStyle.secondary):
+        botao = discord.ui.Button(label=label, style=style, row=1)
+        botao.callback = callback
+        self.add_item(botao)
+
+    async def _guardar(self, interaction, nomes: list[str]) -> None:
+        _guardar_nomes_vinculo(self.sessao.perfil, "defesas", nomes)
+        self.sessao.perfil = normalizar_perfil(self.sessao.perfil)
+        self.sessao.salvar_rascunho()
+        await abrir_defesas_sugeridas(interaction, self.usuario_id, self.sessao, self.sugeridas)
+
+    async def selecionar(self, interaction):
+        # As defesas escolhidas à mão, fora desta lista, continuam.
+        desta_lista = {item.nome for item in self.sugeridas}
+        outras = [
+            nome for nome in _nomes_contramagia(self.sessao.perfil, "defesas")
+            if nome not in desta_lista
+        ]
+        await self._guardar(interaction, outras + list(self.menu.values))
+
+    async def aceitar_certas(self, interaction):
+        await self._guardar(
+            interaction,
+            _nomes_contramagia(self.sessao.perfil, "defesas")
+            + [item.nome for item in self.sugeridas if item.certa],
+        )
+
+    async def voltar(self, interaction):
+        await abrir_etapa(interaction, self.usuario_id, self.sessao, "defesa")
 
 
 VIEWS_ETAPAS = {
@@ -1903,6 +2136,8 @@ class EstadoSelecaoContramagia:
     nomes: list[str]
     originais: list[str]
     referencias: dict[str, list[str]] | None = None
+    # A pessoa escolheu "Nenhum", e não só deixou a lista vazia.
+    nenhum: bool = False
 
 
 def _nomes_contramagia(perfil: dict[str, Any], destino: str) -> list[str]:
@@ -1960,6 +2195,8 @@ def _referencias_contramagia() -> dict[str, list[str]]:
 
 def _confirmar_selecao_contramagia(sessao: SessaoFeitico, estado: EstadoSelecaoContramagia) -> None:
     _guardar_nomes_vinculo(sessao.perfil, estado.destino, estado.nomes)
+    if estado.nenhum and not estado.nomes:
+        sessao.perfil["conferidos"] = [*sessao.perfil.get("conferidos", []), estado.destino]
     sessao.perfil = normalizar_perfil(sessao.perfil)
     sessao.salvar_rascunho()
 
@@ -1980,8 +2217,7 @@ class SeletorContramagiaCategoriaView(ViewPrivada):
             discord.SelectOption(label=nome[:100], value=nome)
             for nome in categorias[:24]
         ]
-        if destino != "alvos":
-            opcoes.insert(0, discord.SelectOption(label="Nenhum", value="__nenhum__"))
+        opcoes.insert(0, discord.SelectOption(label="Nenhum", value="__nenhum__"))
         seletor = discord.ui.Select(
             placeholder=(
                 "Escolha a categoria da defesa"
@@ -2004,6 +2240,7 @@ class SeletorContramagiaCategoriaView(ViewPrivada):
         categoria = interaction.data["values"][0]
         if categoria == "__nenhum__":
             self.estado.nomes = []
+            self.estado.nenhum = True
             await interaction.response.edit_message(
                 embed=embed_painel(
                     _titulo_escolha(self.destino),

@@ -18,7 +18,7 @@ PADRAO_BLOCO = re.compile(
 
 MIRAS = ("Lampejo", "Campo de Visão", "Intuição", "Contato", "Pessoal", "Especial")
 ALCANCES = ("Pessoal", "Contato", "Curto", "Médio", "Longo", "Campo de Visão", "Especial")
-ALVOS = ("Indivíduo", "Criatura", "Objeto", "Ponto", "Múltiplos", "Área", "Especial")
+ALVOS = ("Indivíduo", "Criatura", "Objeto", "Ponto", "Múltiplos", "Área", "Nenhum", "Especial")
 TIPOS_ACAO = ("Livre", "Movimento", "Padrão", "Completa", "Reação")
 ATIVACOES = ("Instantânea", "Sustentada", "Preparada")
 UNIDADES_DURACAO = ("Instantâneo", "Turno", "Rodada", "Minuto", "Hora", "Dia", "Cena", "Especial")
@@ -50,8 +50,22 @@ QUEM_REAGE = (
     "Quem está na área",
     "Quem observa o alvo",
     "Quem interage com o alvo",
+    "Ninguém",
     "Outro",
 )
+# Tipos que deixam uma condição no alvo, como paralisia ou bônus.
+TIPOS_COM_EFEITO = {"Buff", "Debuff", "Controle"}
+# Perguntas em que "nenhum" é uma resposta válida, com o nome mostrado se faltar
+# responder. As respondidas assim ficam em ``conferidos`` no perfil.
+PERGUNTAS_COM_NENHUM = {
+    "respostas": "resposta do alvo",
+    "usos": "se tem mais de um uso",
+    "efeito": "efeito no combate",
+    "momento": "uso como defesa",
+    "alvos": "feitiços que este anula",
+    "propria": "feitiços que anulam este",
+    "defesas": "defesas que bloqueiam este",
+}
 # Campo da ficha publicada que reúne as regras gerais do feitiço.
 TITULO_PROPRIEDADES = "Propriedades Mágicas:"
 LIMITE_VALOR_CAMPO = 1024
@@ -74,7 +88,7 @@ def perfil_vazio() -> dict[str, Any]:
         "detalhes_alvo": "",
         "area": "",
         "tipos": [],
-        "quem_reage": "O alvo",
+        "quem_reage": "",
         "detalhes_quem_reage": "",
         "respostas": [],
         "detalhes_resposta": "",
@@ -111,6 +125,8 @@ def perfil_vazio() -> dict[str, Any]:
         },
         # Defesas que seguram este feitiço sem encerrá-lo, ao contrário da contramagia.
         "bloqueio": [],
+        # Chaves de PERGUNTAS_COM_NENHUM que quem revisa já respondeu.
+        "conferidos": [],
         "resposta_contrafeitico_automatica": False,
     }
 
@@ -173,6 +189,17 @@ def normalizar_perfil(dados: dict[str, Any] | None) -> dict[str, Any]:
         ))
     }
     perfil["bloqueio"] = _nomes_sem_repetir(perfil.get("bloqueio"))
+    # Uma lista preenchida responde a pergunta; se ela esvaziar, a pergunta volta.
+    preenchidos = {
+        "usos": perfil["usos"],
+        "alvos": perfil["contra_feitico"]["feiticos"],
+        "propria": perfil["contramagia"],
+        "defesas": perfil["bloqueio"],
+    }
+    perfil["conferidos"] = [
+        chave for chave in _nomes_sem_repetir(perfil.get("conferidos"))
+        if chave in PERGUNTAS_COM_NENHUM and not preenchidos.get(chave)
+    ]
 
     mira = str(perfil.get("mira", "")).strip()
     if mira and mira not in MIRAS:
@@ -586,7 +613,35 @@ def encerramento_proprio(perfil: dict[str, Any]) -> bool:
 
 def alvo_reage(perfil: dict[str, Any]) -> bool:
     """Indica se cabe ao próprio alvo fazer o teste de resistência."""
-    return perfil.get("quem_reage", "O alvo") in {"O alvo", "Quem está na área"}
+    return (perfil.get("quem_reage") or "O alvo") in {"O alvo", "Quem está na área"}
+
+
+def perguntas_sem_resposta(perfil_original: dict[str, Any] | None) -> list[str]:
+    """Perguntas em que ainda falta escolher algo ou dizer que não há nada."""
+    perfil = normalizar_perfil(perfil_original)
+    efeito = perfil["efeito_combate"]
+    respostas = perfil["respostas"]
+    if perfil["resposta_contrafeitico_automatica"]:
+        # O contra-feitiço entrou sozinho; ninguém disse ainda se há um teste.
+        respostas = [item for item in respostas if item != "Contra-feitiço"]
+    respondidas = {
+        "respostas": respostas,
+        "usos": perfil["usos"],
+        "efeito": (
+            perfil["usos"]
+            or efeito.get("condicao")
+            or efeito.get("regra")
+            or not TIPOS_COM_EFEITO & set(perfil["tipos"])
+        ),
+        "momento": perfil["defesa"].get("momento") not in {"", None, "Não é defesa"},
+        "alvos": perfil["contra_feitico"]["feiticos"],
+        "propria": perfil["contramagia"],
+        "defesas": perfil["bloqueio"],
+    }
+    return [
+        chave for chave in PERGUNTAS_COM_NENHUM
+        if not respondidas[chave] and chave not in perfil["conferidos"]
+    ]
 
 
 def pendencias(perfil_original: dict[str, Any] | None) -> list[str]:
@@ -599,12 +654,13 @@ def pendencias(perfil_original: dict[str, Any] | None) -> list[str]:
         ("tipo_acao", "tipo de ação"),
         ("ativacao", "ativação"),
         ("tipos", "tipo de efeito"),
-        ("respostas", "resposta do alvo"),
+        ("quem_reage", "quem reage"),
         ("acumulo", "acúmulo"),
         ("encerramento", "interrupção ou encerramento"),
     ):
         if not perfil.get(chave):
             faltas.append(rotulo)
+    faltas.extend(PERGUNTAS_COM_NENHUM[chave] for chave in perguntas_sem_resposta(perfil))
     if perfil.get("mira") == "Especial" and not perfil.get("detalhes_mira"):
         faltas.append("condição especial da manifestação")
     if perfil.get("alcance") == "Especial" and not perfil.get("detalhes_alcance"):

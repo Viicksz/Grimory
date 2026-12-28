@@ -83,6 +83,8 @@ def perfil_completo():
             "ativacao": "Sustentada",
             "duracao": {"valor": "3", "unidade": "Turno"},
             "tipos": ["Dano", "Debuff"],
+            "quem_reage": "O alvo",
+            "conferidos": ["usos", "efeito", "momento", "alvos", "propria", "defesas"],
             "respostas": ["Esquiva", "Contra-feitiço"],
             "acumulo": "Não acumula",
             "encerramento": "Termina ao perder a concentração.",
@@ -126,16 +128,18 @@ class PerfilFeiticoCombateTests(unittest.TestCase):
         embeds = resumo_perfil(sessao)
         self.assertEqual(embeds[1].title, "Como é lançado")
         self.assertNotIn("Falta", embeds[1].description)
-        self.assertTrue(embeds[6].title.startswith("✅"))
+        # Nenhuma etapa começa pronta: até "nenhum" precisa ser respondido.
+        self.assertFalse(any(embed.title.startswith("✅") for embed in embeds[1:]))
 
     def test_etapa_tem_cabecalho_feitico_e_situacao(self) -> None:
         for etapa in ETAPAS:
             cabecalho, feitico, situacao = embeds_etapa(self._sessao(), etapa.chave)
             self.assertIn(etapa.titulo, cabecalho.title)
             self.assertEqual((feitico.title, feitico.description), ("📖 Teste", "Descrição."))
-            self.assertEqual(
-                [campo.name for campo in situacao.fields], ["Escolhido até agora", "Situação"]
-            )
+            nomes = [campo.name for campo in situacao.fields]
+            # A etapa das defesas sempre traz uma sugestão.
+            esperado = ["✨ Sugestões para esta etapa"] if etapa.chave == "defesa" else []
+            self.assertEqual(nomes, [*esperado, "Escolhido até agora", "Situação"])
             self.assertTrue(situacao.footer.text)
 
     def test_alvo_pessoal_antigo_vira_individuo(self) -> None:
@@ -184,6 +188,10 @@ class PerfilFeiticoCombateTests(unittest.TestCase):
     def _escolher(self, seletor, *valores):
         seletor._values = list(valores)
         return self._usar(seletor.callback)
+
+    @staticmethod
+    def _botao(view, rotulo):
+        return next(i for i in view.children if getattr(i, "label", "") == rotulo)
 
     @staticmethod
     def _rotulos(view) -> list[str]:
@@ -272,13 +280,69 @@ class PerfilFeiticoCombateTests(unittest.TestCase):
             {},
             {"mira": "Especial", "alcance": "Especial", "alvo": "Especial", "ativacao": "Preparada"},
             {"alvo": "Área", "respostas": ["Especial"], "acumulo": "Especial", "quem_reage": "Outro"},
-            {"duracao": {"unidade": "Turno"}, "tipos": ["Dano", "Cura", "Proteção"]},
+            {"duracao": {"unidade": "Turno"}, "tipos": ["Dano", "Cura", "Proteção", "Debuff"]},
             {"duracao": {"unidade": "Especial"}, "defesa": {"momento": "Reação"}},
             {"duracao": {"unidade": "Especial", "especial": "x", "em_combate": "1"}},
         ]
         encontradas = {falta for perfil in incompletos for falta in pendencias(perfil)}
         self.assertEqual(encontradas - conhecidas, set())
         self.assertEqual(conhecidas - encontradas, set())
+
+    def test_nenhum_precisa_ser_escolhido_e_libera_a_etapa(self) -> None:
+        sessao = self._sessao(conferidos=[])
+        view = TiposFeiticoView(1, sessao)
+        self.assertEqual(
+            pendencias(sessao.perfil)[:2], ["se tem mais de um uso", "efeito no combate"]
+        )
+        self.assertTrue(self._botao(view, "Próxima ▶").disabled)
+        view = self._usar(self._botao(view, "Só tem um uso").callback)["view"]
+        view = self._usar(self._botao(view, "Nenhum efeito no combate").callback)["view"]
+        self.assertFalse(self._botao(view, "Próxima ▶").disabled)
+
+        view = DefesaContraView(1, sessao)
+        self.assertFalse(any(opcao.default for opcao in view.momento.options))
+        self.assertNotIn("Concluir e ver resumo ▶", self._rotulos(view))
+        view = self._escolher(view.momento, "Não é defesa")["view"]
+        view = self._escolher(view.nenhum, "alvos", "propria")["view"]
+        self.assertEqual(pendencias(sessao.perfil), ["defesas que bloqueiam este"])
+        view = self._escolher(view.nenhum, "alvos", "propria", "defesas")["view"]
+        self.assertEqual(pendencias(sessao.perfil), [])
+        self.assertIn("Concluir e ver resumo ▶", self._rotulos(view))
+        salvo = extrair_perfil(aplicar_perfil(FICHA, sessao.perfil))
+        self.assertEqual(pendencias(salvo), [])
+        # Desmarcar, ou esvaziar uma lista preenchida, faz a pergunta voltar.
+        self._escolher(view.nenhum, "alvos", "propria")
+        self.assertEqual(pendencias(sessao.perfil), ["defesas que bloqueiam este"])
+        cheio = normalizar_perfil({**perfil_completo(), "bloqueio": ["Protego"]})
+        self.assertEqual(pendencias(cheio), [])
+        self.assertEqual(
+            pendencias({**cheio, "bloqueio": []}), ["defesas que bloqueiam este"]
+        )
+
+    def test_defesas_sugeridas_sao_aceitas_sem_perder_as_escolhidas_a_mao(self) -> None:
+        sessao = self._sessao(bloqueio=["Escudo Meu"])
+        sessao.defesas_lidas = (["Protego", "Fianto Duri", "Úmero Miratta"], {})
+        view = DefesaContraView(1, sessao)
+        tela = self._usar(self._botao(view, "✨ Defesas sugeridas (3)").callback)
+        self.assertIn("A ficha confirma", str(tela["embeds"][0].to_dict()))
+        tela = self._usar(self._botao(tela["view"], "Aceitar as confirmadas (2)").callback)
+        self.assertEqual(sessao.perfil["bloqueio"], ["Escudo Meu", "Protego", "Fianto Duri"])
+        self._escolher(tela["view"].menu, "Úmero Miratta")
+        self.assertEqual(sessao.perfil["bloqueio"], ["Escudo Meu", "Úmero Miratta"])
+
+    def test_feitico_que_nao_ataca_sugere_nenhuma_defesa(self) -> None:
+        sessao = self._sessao(tipos=["Cura"], respostas=["Nenhuma"])
+        self.assertEqual(DefesaContraView(1, sessao).sugeridas, [])
+        texto = str(embeds_etapa(sessao, "defesa")[-1].to_dict())
+        self.assertIn("não ataca ninguém", texto)
+
+    def test_ninguem_reage_responde_a_etapa_inteira(self) -> None:
+        sessao = self._sessao(quem_reage="", respostas=[], contramagia=["Finite Encantatem"])
+        # O contra-feitiço entra sozinho na lista, mas não responde se há um teste.
+        self.assertEqual(pendencias(sessao.perfil), ["quem reage", "resposta do alvo"])
+        self._escolher(ReacaoView(1, sessao).quem, "Ninguém")
+        self.assertEqual(pendencias(sessao.perfil), [])
+        self.assertFalse(alvo_reage(sessao.perfil))
 
     def test_navegacao_percorre_as_etapas_e_volta_ao_resumo(self) -> None:
         sessao = self._sessao()

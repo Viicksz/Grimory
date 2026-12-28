@@ -49,6 +49,7 @@ from utils.fichas.fichas_criaturas import (
 )
 from utils.fichas.inventario import consumir_item, inteiro_positivo
 from utils.jogo.feiticos_combate import alvo_reage
+from utils.jogo.sugestao_defesas import NOMES_DE_DEFESAS
 from utils.jogo.combate import (
     DESCANSOS,
     EQUIPE_ALIADOS,
@@ -522,13 +523,19 @@ def _defesas_registradas(ataque: ItemIndice | None) -> set[str]:
 
 def _eh_defesa(item: ItemIndice) -> bool:
     perfil = perfil_de_combate(item.entrada)[0]
+    nome = normalizar_rotulo(item.nome)
     if perfil["defesa"]["momento"] != "Não é defesa" or (
-        normalizar_rotulo(item.nome) in PERFIS_REACAO_MAGICA
+        nome in PERFIS_REACAO_MAGICA or nome in NOMES_DE_DEFESAS
     ):
         return True
     # Um feitiço que ataca pode ter PV por outro motivo, como o animal do Pullus.
     tipos = perfil.get("tipos", [])
-    return "Proteção" in tipos and "Dano" not in tipos and bool(perfil["protecao"].get("pv"))
+    if "Proteção" not in tipos or "Dano" in tipos or not perfil["protecao"].get("pv"):
+        return False
+    # Sem revisão, PV também pode ser de um clone, de um lobo ou de uma jaula.
+    return bool(getattr(item.entrada, "perfil_combate", None)) or bool(
+        re.search(r"escudo|barreira|proteg|protec", normalizar_rotulo(item.entrada.descricao))
+    )
 
 
 def _defesa_so_de_reacao(item: ItemIndice) -> bool:
