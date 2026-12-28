@@ -192,7 +192,8 @@ REGRAS: dict[str, Regra] = {
         lambda a: a.duelo and a.direto, "Segura feitiços de duelo lançados diretamente"
     ),
     "Salvio Hexia": _se(
-        lambda a: 1 <= a.grau <= 5, "Impede feitiços até o grau dela, Intermediário Ⅴ"
+        lambda a: 1 <= a.grau <= 5 and not a.corporeo,
+        "Impede feitiços incorpóreos até Intermediário Ⅴ",
     ),
     "Protego Totalum": _se(lambda a: a.direto, "Impede feitiços de atravessar a área"),
     "Deflecto": _se(lambda a: a.lampejo and 3 <= a.grau <= 5, "Desvia lampejos intermediários"),

@@ -13,8 +13,10 @@ from utils.geral.biblioteca import (
     normalizar_rotulo,
 )
 from utils.jogo.feiticos_combate import (
+    TITULO_EFEITOS,
     TITULO_PROPRIEDADES,
     descricao_publica,
+    efeitos_publicos,
     propriedades_magicas,
 )
 from utils.fichas.publicacao_fichas import ErroPublicacaoFicha, carregar_destinos_fichas
@@ -346,12 +348,14 @@ def criar_embeds_entrada(
         embeds.append(embed_campos)
 
     if not eh_runa:
-        for indice, valor in enumerate(propriedades_magicas(entrada.perfil_combate, nome)):
-            embed_campos.add_field(
-                name=TITULO_PROPRIEDADES if indice == 0 else "\u200b",
-                value=valor,
-                inline=False,
-            )
+        for titulo, valores in (
+            (TITULO_EFEITOS, efeitos_publicos(entrada.descricao, entrada.perfil_combate)),
+            (TITULO_PROPRIEDADES, propriedades_magicas(entrada.perfil_combate, nome)),
+        ):
+            for indice, valor in enumerate(valores):
+                embed_campos.add_field(
+                    name=titulo if indice == 0 else "\u200b", value=valor, inline=False
+                )
 
     for rotulo, (nome_campo, inline) in rotulos_visiveis.items():
         valor = campos_por_rotulo.get(rotulo)

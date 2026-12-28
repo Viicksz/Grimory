@@ -39,6 +39,7 @@ from utils.jogo.feiticos_combate import (
     aplicar_perfil,
     TITULO_PROPRIEDADES,
     descricao_publica,
+    efeitos_publicos,
     propriedades_magicas,
     separar_regras,
     extrair_perfil,
@@ -400,7 +401,7 @@ class PerfilFeiticoCombateTests(unittest.TestCase):
         self.assertIn("É anulado por: **Finite Encantatem**", tela)
         self.assertIn("É bloqueado por: **Protego Totalum, Protego**", tela)
         ficha = "\n".join(propriedades_magicas(sessao.perfil, "Teste"))
-        self.assertIn("Defesas contra Teste: Protego Totalum, Protego", ficha)
+        self.assertIn("**Defesas contra Teste:** `Protego Totalum, Protego`", ficha)
         rotulos = self._rotulos(DefesaContraView(1, sessao))
         for esperado in ("Escolher defesas que bloqueiam este", "Remover das defesas"):
             self.assertIn(esperado, rotulos)
@@ -439,7 +440,10 @@ class PerfilFeiticoCombateTests(unittest.TestCase):
         })
         self.assertEqual(
             linhas_do_feitico(perfil, [], "Enfraquece o alvo."),
-            ["Objetos: Reduz os Pontos de Vida do alvo para 2.", f"Seres vivos: R{debuff}."],
+            [
+                ("Objetos", "Reduz os Pontos de Vida do alvo para 2."),
+                ("Seres vivos", f"R{debuff}."),
+            ],
         )
         perfil["usos"][1]["nome"] = "Criaturas"
         self.assertEqual(len(linhas_do_feitico(perfil, [], "")), 2)
@@ -453,7 +457,18 @@ class PerfilFeiticoCombateTests(unittest.TestCase):
         ]})
         self.assertEqual(
             linhas_do_feitico(perfil),
-            ["+2 CD: Objetos médios, como cadeiras.", "Contra aranhas (+2 CD): Causa mais dano."],
+            [
+                ("+2 CD", "Objetos médios, como cadeiras."),
+                ("Contra aranhas (+2 CD)", "Causa mais dano."),
+            ],
+        )
+
+    def test_so_o_nome_do_uso_vira_rotulo_na_ficha(self) -> None:
+        perfil = {"usos": [{"nome": "Objetos", "cd": "", "texto": "Objetos: perdem 2 PV."}]}
+        descricao = "Luz.\n**Objetos: perdem 2 PV.**\n**Em caso de falha: o alvo cai.**"
+        self.assertEqual(
+            efeitos_publicos(descricao, perfil),
+            ["**Objetos:** `perdem 2 PV.`\n`Em caso de falha: o alvo cai.`"],
         )
 
     def test_ficha_nova_vem_preenchida_e_ficha_salva_nao_muda(self) -> None:
@@ -535,12 +550,13 @@ class PerfilFeiticoCombateTests(unittest.TestCase):
         self.assertEqual(texto.splitlines()[0], "Descrição oficial.")
         self.assertNotIn("\n\n", texto)
         propriedades = propriedades_magicas(perfil_completo())[0].splitlines()
-        self.assertEqual(propriedades[0], "`Tipo de Feitiço: Lampejo.`")
-        self.assertIn("`Alcance: Médio.`", propriedades)
-        self.assertIn("`Alvo: Criatura.`", propriedades)
+        self.assertEqual(propriedades[0], "**Tipo de Feitiço:** `Lampejo`")
+        self.assertIn("**Alcance:** `Médio`", propriedades)
+        self.assertIn("**Alvo:** `Criatura`", propriedades)
+        self.assertEqual(texto, "Descrição oficial.")
         self.assertIn(
-            "**2d6+2 de dano ígneo, +2 de dano elétrico por turno sustentado.**",
-            texto,
+            "**Dano:** `2d6+2 ígneo`\n**Dano contínuo:** `+2 elétrico por turno sustentado`",
+            efeitos_publicos("Descrição oficial.", perfil_completo())[0],
         )
 
     def test_o_que_o_feitico_faz_fica_fora_das_propriedades(self) -> None:
@@ -548,18 +564,29 @@ class PerfilFeiticoCombateTests(unittest.TestCase):
         perfil["efeito_combate"] = {"condicao": "Cego", "regra": "-1d4 em Pontaria."}
         perfil["cura"]["formula"] = "1d4+Med de Cura"
         perfil["protecao"]["pv"] = "4"
-        antes = descricao_publica("Descrição.", perfil)
+        antes = "\n".join(efeitos_publicos("Descrição.", perfil))
         depois = "\n".join(propriedades_magicas(perfil, "Teste"))
-        ordem = [antes.index(t) for t in ("Descrição.", "-1d4 em Pontaria.", "1d4+Med", "PV: 4.", "2d6+2 de dano")]
+        ordem = [antes.index(t) for t in ("`-1d4 em Pontaria.`", "**Cura:** `1d4+Med de Cura`", "**Dano:** `2d6+2")]
         self.assertEqual(ordem, sorted(ordem))
         self.assertNotIn("Alcance", antes)
-        self.assertIn("Alcance: Médio.", depois)
+        self.assertIn("**Alcance:** `Médio`", depois)
         self.assertIn("Contra-feitiço de Teste", depois)
+        self.assertNotIn("PV", antes)
+
+    def test_pv_aparece_junto_da_duracao(self) -> None:
+        for duracao, esperado in (
+            ({"unidade": "Turno", "valor": "1d4+2"}, "**Duração:** `1d4+2 turnos` `Pv: 4`"),
+            ({"unidade": "Instantâneo"}, "**Duração:** `Especial — Enquanto houver vida` `Pv: 4`"),
+            ({}, "**Duração:** `Especial — Enquanto houver vida` `Pv: 4`"),
+        ):
+            with self.subTest(duracao=duracao):
+                perfil = {"protecao": {"pv": "4"}, "duracao": duracao}
+                self.assertEqual(propriedades_magicas(perfil), [esperado])
 
     def test_efeito_ja_escrito_na_descricao_nao_se_repete(self) -> None:
         perfil = perfil_completo()
         perfil["efeito_combate"] = {"condicao": "", "regra": "-1d4 em Pontaria"}
-        texto = descricao_publica("Atrapalha.\n**-1d4 em Pontaria.**", perfil)
+        texto = "\n".join(efeitos_publicos("Atrapalha.\n**-1d4 em Pontaria.**", perfil))
         self.assertEqual(texto.count("-1d4 em Pontaria"), 1)
 
     def test_frase_do_mestre_aparece_como_foi_escrita(self) -> None:
@@ -567,10 +594,9 @@ class PerfilFeiticoCombateTests(unittest.TestCase):
         perfil["dano"] = {"inicial": "1d4+3", "tipo_inicial": "concussivo"}
         perfil["efeito_combate"] = {"condicao": "Desarmado", "regra": ""}
         frase = "Em caso de falha, é desarmado e ainda recebe 1d4+3 de dano concussivo."
-        texto = descricao_publica(f"**Azaração**\nNarração.\n**{frase}**", perfil)
-        self.assertEqual(texto, f"***Azaração***\nNarração.\n**{frase}**")
-        self.assertNotIn("Efeito:", texto)
-        self.assertEqual(texto.count("1d4+3"), 1)
+        descricao = f"**Azaração**\nNarração.\n**{frase}**"
+        self.assertEqual(descricao_publica(descricao, perfil), "***Azaração***\nNarração.")
+        self.assertEqual(efeitos_publicos(descricao, perfil), [f"`{frase}`"])
 
     def test_subtitulo_fica_em_negrito_e_italico(self) -> None:
         for marca in ("*", "**", "***"):
@@ -582,6 +608,44 @@ class PerfilFeiticoCombateTests(unittest.TestCase):
         narracao, regras = separar_regras("Abertura.\n**Riscos**\nPode falhar.\n**Causa 1d4.**")
         self.assertEqual(narracao, "Abertura.\n**Riscos**\nPode falhar.")
         self.assertEqual(regras, ["Causa 1d4."])
+
+    def test_efeitos_ficam_em_um_campo_acima_das_propriedades(self) -> None:
+        entrada = interpretar_markdown(FICHA)
+        entrada.descricao = "Narração.\n**Causa medo.**"
+        self.assertEqual(
+            criar_embeds_entrada(entrada, "feitico", "Teste")[0].description,
+            "Narração.\n**Causa medo.**",
+        )
+        entrada.perfil_combate = perfil_completo()
+        embed = criar_embeds_entrada(entrada, "feitico", "Teste")[0]
+        self.assertEqual(embed.description, "Narração.")
+        self.assertEqual(
+            [campo.name for campo in embed.fields][:2], ["Efeitos:", "Propriedades Mágicas:"]
+        )
+        self.assertTrue(embed.fields[0].value.startswith("`Causa medo.`"))
+
+    def test_frase_que_e_so_a_formula_vira_a_linha_com_rotulo(self) -> None:
+        perfil = {"dano": {"inicial": "5d6", "tipo_inicial": "ígneo"}, "cura": {"formula": "1d4 de cura"}}
+        for descricao, esperado in (
+            ("**5d6 de dano ígneo.**", "**Cura:** `1d4`\n**Dano:** `5d6 ígneo`"),
+            ("**Causa 5d6 de dano ígneo.**", "`Causa 5d6 de dano ígneo.`\n**Cura:** `1d4`"),
+        ):
+            with self.subTest(descricao=descricao):
+                self.assertEqual(efeitos_publicos(descricao, perfil), [esperado])
+
+    def test_bonus_de_medicina_de_cura_nao_e_cortado(self) -> None:
+        for formula in ("4+bônus de med. de cura", "1d4+Med de Cura"):
+            with self.subTest(formula=formula):
+                self.assertEqual(
+                    efeitos_publicos("", {"cura": {"formula": formula}}), [f"**Cura:** `{formula}`"]
+                )
+
+    def test_efeito_longo_continua_sem_perder_texto(self) -> None:
+        frase = " ".join(f"palavra{numero}" for numero in range(300)) + "."
+        valores = efeitos_publicos(f"**{frase}**", {"tipos": ["Utilidade"]})
+        self.assertGreater(len(valores), 1)
+        self.assertTrue(all(len(valor) <= 1024 for valor in valores))
+        self.assertEqual(" ".join(valores).replace("`", "").split(), frase.split())
 
     def test_sem_perfil_nao_ha_propriedades(self) -> None:
         self.assertEqual(descricao_publica("Só a descrição.", None), "Só a descrição.")
@@ -654,10 +718,10 @@ class PerfilFeiticoCombateTests(unittest.TestCase):
         entrada = interpretar_markdown(aplicar_perfil(FICHA, perfil_completo()))
         entrada.descricao = limpar_mecanicas_legadas(entrada.descricao)
         embeds = criar_embeds_entrada(entrada, "feitico", "Teste")
-        self.assertTrue(embeds[0].description.startswith("Descrição oficial.\n"))
+        self.assertTrue(embeds[0].description.startswith("Descrição oficial."))
         self.assertNotIn("Tipo de Feitiço", embeds[0].description)
-        self.assertEqual(embeds[0].fields[0].name, TITULO_PROPRIEDADES)
-        self.assertTrue(embeds[0].fields[0].value.startswith("`Tipo de Feitiço: Lampejo.`"))
+        self.assertEqual(embeds[0].fields[1].name, TITULO_PROPRIEDADES)
+        self.assertTrue(embeds[0].fields[1].value.startswith("**Tipo de Feitiço:** `Lampejo`"))
         self.assertNotIn("GRIMORY_COMBATE", embeds[0].description)
 
     def test_propriedades_vem_antes_dos_campos_em_ficha_com_varios_quadros(self) -> None:
@@ -667,8 +731,8 @@ class PerfilFeiticoCombateTests(unittest.TestCase):
         self.assertEqual(len(embeds), 2)
         self.assertEqual(embeds[0].fields, [])
         nomes = [campo.name for campo in embeds[1].fields]
-        self.assertEqual(nomes[0], TITULO_PROPRIEDADES)
-        self.assertIn("Categoria:", nomes[1:])
+        self.assertEqual(nomes[:2], ["Efeitos:", TITULO_PROPRIEDADES])
+        self.assertIn("Categoria:", nomes[2:])
 
     def test_sincronizacao_em_lote_le_cada_thread_uma_unica_vez(self) -> None:
         class Canal:

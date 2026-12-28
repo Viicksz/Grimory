@@ -11,7 +11,7 @@ from utils.fichas.fichas import FichaPersonagem
 from utils.geral.biblioteca import EntradaBiblioteca
 from utils.jogo.feiticos_combate import (
     aplicar_perfil,
-    descricao_publica,
+    efeitos_publicos,
     extrair_perfil,
     normalizar_perfil,
     pendencias,
@@ -97,9 +97,9 @@ class EntradaDoUsoTests(unittest.TestCase):
         self.assertNotIn("4d8+6", revelar.descricao)
 
     def test_ficha_publicada_mostra_o_uso_uma_vez(self) -> None:
-        texto = descricao_publica(f"Luz verde.\n**{OFENSIVO}**", verdimillious())
+        texto = "\n".join(efeitos_publicos(f"Luz verde.\n**{OFENSIVO}**", verdimillious()))
         self.assertEqual(texto.count("4d8+6"), 1)
-        self.assertIn(f"**Revelar (CD 14): {REVELAR}**", texto)
+        self.assertIn(f"**Revelar (CD 14):** `{REVELAR}`", texto)
 
     def test_valores_nao_sao_cobrados_quando_ha_usos(self) -> None:
         self.assertNotIn("dano", pendencias({"tipos": ["Dano"], "usos": ler_usos(UEDIOSI)}))

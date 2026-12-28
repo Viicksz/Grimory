@@ -32,12 +32,23 @@ class LeituraFeiticosTests(unittest.TestCase):
         self.assertEqual(perfil["dano"]["tipo_inicial"], "elétrico")
         self.assertEqual(perfil["dano"]["sustentado"], "+2")
 
+    def test_dano_de_um_tipo_le_o_tipo(self) -> None:
+        for texto, tipo in (
+            ("**2d8+4 de dano de sufocamento.**", "sufocamento"),
+            ("**2d8+4 de dano ígneo.**", "ígneo"),
+            ("**2d8+4 de dano ao alvo.**", ""),
+        ):
+            with self.subTest(texto=texto):
+                self.assertEqual(ler_mecanicas(texto)[0]["dano"].get("tipo_inicial", ""), tipo)
+
     def test_cura_imediata_e_por_rodada(self) -> None:
         perfil, _ = self.ler("2d6+med de cura intantaneamente e 1d4+1 por rodada durante 2 rodadas.")
         self.assertEqual(perfil["cura"]["formula"], "2d6+med de cura")
         self.assertEqual((perfil["cura"]["continua"], perfil["cura"]["rodadas"]), ("1d4+1", "2"))
         self.assertEqual(perfil["duracao"]["unidade"], "")
-        self.assertIn("2d6+med de cura instantaneamente e 1d4+1 por rodada durante 2 rodadas.", linhas_do_feitico(perfil))
+        linhas = linhas_do_feitico(perfil)
+        self.assertIn(("Cura", "2d6+med de cura"), linhas)
+        self.assertIn(("Cura contínua", "1d4+1 por rodada, durante 2 rodadas"), linhas)
 
     def test_barreira_com_pv_duracao_e_reacao(self) -> None:
         perfil, _ = self.ler(

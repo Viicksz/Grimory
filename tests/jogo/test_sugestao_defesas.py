@@ -92,6 +92,10 @@ class SugestaoDefesasTests(unittest.TestCase):
             with self.subTest(grau=grau):
                 achadas = sugestoes("X", "Duelos", grau, "Empurra.", tipos=["Dano"])
                 self.assertEqual(achadas.get("Salvio Hexia", False), segura)
+        cordas = sugestoes(
+            "Incarcerous", "DCAT", "Intermediário Ⅳ", "Conjura cordas mágicas.", tipos=["Controle"]
+        )
+        self.assertNotIn("Salvio Hexia", cordas)
 
     def test_avada_so_aceita_as_defesas_que_a_citam(self) -> None:
         achadas = sugestoes(

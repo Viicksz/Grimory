@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import textwrap
 import tempfile
 from copy import deepcopy
 from pathlib import Path
@@ -67,8 +68,11 @@ PERGUNTAS_COM_NENHUM = {
     "defesas": "defesas que bloqueiam este",
 }
 # Campo da ficha publicada que reúne as regras gerais do feitiço.
+TITULO_EFEITOS = "Efeitos:"
 TITULO_PROPRIEDADES = "Propriedades Mágicas:"
 LIMITE_VALOR_CAMPO = 1024
+# Na linha da duração, o Pv fica em uma segunda caixinha.
+DIVISOR_PV = "` `Pv: "
 ACUMULOS = ("Não acumula", "Acumula", "Substitui o anterior", "Especial")
 
 
@@ -434,15 +438,24 @@ def _sem_pontuacao(texto: str) -> str:
     return " ".join(re.sub(r"[:;,.]+(?=\s|$)", " ", texto_simples(texto)).split())
 
 
-def _linha_do_uso(uso: dict[str, str]) -> str:
-    """Escreve o uso com o nome na frente, para separar "Objetos" de "Seres vivos"."""
+def _separar_nome_do_uso(frase: str, uso: dict[str, str]) -> tuple[str, str]:
+    """Separa "Objetos: reduz a vida" em rótulo e texto, se "Objetos" é o nome do uso."""
+    nome = uso["nome"].strip().rstrip(".:… ")
+    rotulo, separador, texto = frase.partition(":")
+    if nome and separador and texto_simples(rotulo) == texto_simples(nome):
+        return nome, texto.strip()
+    return "", frase
+
+
+def _linha_do_uso(uso: dict[str, str]) -> tuple[str, str]:
+    """Rótulo e texto do uso, para separar "Objetos" de "Seres vivos"."""
     nome, cd = uso["nome"].strip().rstrip(".:… "), uso["cd"]
     mudanca = f"{cd} CD" if cd.startswith(("+", "-")) else f"CD {cd}" if cd else ""
-    texto = f"{uso['texto'].rstrip('.')}."
+    rotulo, texto = _separar_nome_do_uso(f"{uso['texto'].rstrip('.')}.", uso)
     # Nas fichas lidas sozinhas, o nome já é o começo da frase.
-    if _sem_pontuacao(texto).startswith(_sem_pontuacao(nome)):
-        return f"{mudanca}: {texto}" if mudanca else texto
-    return f"{nome} ({mudanca}): {texto}" if mudanca else f"{nome}: {texto}"
+    if not rotulo and _sem_pontuacao(texto).startswith(_sem_pontuacao(nome)):
+        return mudanca, texto
+    return f"{nome} ({mudanca})" if mudanca else nome, texto
 
 
 def _repete_uso(frase: str, usos: list[dict[str, str]]) -> bool:
@@ -459,16 +472,23 @@ def linhas_do_feitico(
     perfil_original: dict[str, Any] | None,
     regras: list[str] | tuple[str, ...] = (),
     descricao: str = "",
-) -> list[str]:
-    """O que este feitiço faz: as frases do mestre, cura, PV de barreira e dano.
+) -> list[tuple[str, str]]:
+    """Rótulo (ou "") e texto do que o feitiço faz: frases do mestre, cura, cobertura e dano.
 
     O que uma frase de ``regras`` já diz não é repetido em forma de campo.
     """
     perfil = normalizar_perfil(perfil_original)
-    linhas = list(regras)
+    linhas: list[tuple[str, str]] = []
+    for regra in regras:
+        # Só o nome de um uso é rótulo; outro ":" faz parte da frase do mestre.
+        separadas = (_separar_nome_do_uso(regra, uso) for uso in perfil["usos"])
+        linhas.append(next((linha for linha in separadas if linha[0]), ("", regra)))
 
     def ja_escrito(trecho: str) -> bool:
-        return any(_sem_pontuacao(trecho) in _sem_pontuacao(linha) for linha in linhas)
+        return any(
+            _sem_pontuacao(trecho) in _sem_pontuacao(f"{rotulo}: {texto}")
+            for rotulo, texto in linhas
+        )
 
     for uso in perfil["usos"]:
         if _sem_pontuacao(uso["texto"]) in _sem_pontuacao(descricao) or ja_escrito(uso["texto"]):
@@ -482,126 +502,151 @@ def linhas_do_feitico(
     ):
         frase = " ".join(str(frase).split()).rstrip(".")
         if frase and not ja_escrito(frase) and not _repete_uso(frase, perfil["usos"]):
-            linhas.append(f"{frase}.")
+            linhas.append(("", f"{frase}."))
+
+    def com_rotulo(rotulo: str, valor: str, *frases: str) -> None:
+        """Junta o valor, se nenhuma frase já o diz; a que é só a fórmula dá lugar a ele."""
+        iguais = {_sem_pontuacao(frase) for frase in frases}
+        linhas[:] = [
+            linha for linha in linhas if linha[0] or _sem_pontuacao(linha[1]) not in iguais
+        ]
+        if not any(ja_escrito(frase) for frase in frases):
+            linhas.append((rotulo, valor))
+
     cura = perfil.get("cura", {})
     if cura.get("formula"):
         formula = str(cura["formula"]).strip().rstrip(".")
         recurso = str(cura.get("recurso", "vida")).strip() or "vida"
         frequencia = str(cura.get("frequencia", "")).strip()
         continua = str(cura.get("continua", "")).strip()
-        texto = formula
-        if recurso != "vida" or not re.search(r"\bcura\b", formula, re.IGNORECASE):
-            texto += f" de recuperação de {recurso}"
-        if frequencia:
-            texto += f" por {frequencia}"
+        # O rótulo já diz "cura"; em "med de cura" ela é o nome do modificador.
+        base = re.sub(r"(?<!med)(?<!med\.)\s+de cura$", "", formula, flags=re.IGNORECASE)
+        do_recurso = "" if recurso == "vida" else f" de {recurso}"
+        por = f" por {frequencia}" if frequencia else ""
+        com_rotulo(
+            "Cura", f"{base}{do_recurso}{por}",
+            f"{formula if formula != base else f'{base} de cura'}{por}",
+            f"{formula} de recuperação de {recurso}{por}",
+            *([f"{formula}{por}"] if re.search(r"\bcura\b", formula, re.IGNORECASE) else []),
+        )
         if continua:
             if continua.isdigit():
                 continua = f"+{continua}"
-            texto += f" instantaneamente e {continua} por rodada"
             rodadas = str(cura.get("rodadas", "")).strip()
-            if rodadas:
-                texto += f" durante {rodadas} {'rodada' if rodadas == '1' else 'rodadas'}"
-        if not ja_escrito(texto):
-            linhas.append(f"{texto}.")
+            prazo = f", durante {rodadas} {'rodada' if rodadas == '1' else 'rodadas'}" if rodadas else ""
+            com_rotulo(
+                "Cura contínua", f"{continua}{do_recurso} por rodada{prazo}",
+                f"{continua} por rodada", f"{continua} de cura por rodada",
+            )
     protecao = perfil.get("protecao", {})
-    if protecao.get("pv"):
-        linhas.append(f"PV: {str(protecao['pv']).rstrip('.')}.")
-    cobertura = str(protecao.get("cobertura", "")).strip().rstrip(".")
-    if cobertura and not ja_escrito(cobertura):
-        linhas.append(f"Cobertura: {cobertura}.")
+    for rotulo, chave in (("Cobertura", "cobertura"), ("Redução", "reducao")):
+        texto = str(protecao.get(chave, "")).strip().rstrip(".")
+        if texto and not ja_escrito(texto):
+            linhas.append((rotulo, f"{texto}."))
     dano = perfil.get("dano", {})
-    danos: list[str] = []
-    if dano.get("inicial") and not ja_escrito(f"{dano['inicial']} de dano"):
-        tipo = f" {dano.get('tipo_inicial', '').strip()}" if dano.get("tipo_inicial") else ""
-        danos.append(f"{dano['inicial']} de dano{tipo}")
-    if dano.get("sustentado") and not ja_escrito(f"{dano['sustentado']} de dano"):
-        tipo = f" {dano.get('tipo_sustentado', '').strip()}" if dano.get("tipo_sustentado") else ""
+    if dano.get("inicial"):
+        tipo = f" {dano['tipo_inicial'].strip()}" if dano.get("tipo_inicial") else ""
+        com_rotulo(
+            "Dano", f"{dano['inicial']}{tipo}",
+            f"{dano['inicial']} de dano{tipo}", f"{dano['inicial']} de dano",
+        )
+    if dano.get("sustentado"):
+        tipo = f" {dano['tipo_sustentado'].strip()}" if dano.get("tipo_sustentado") else ""
         frequencia = str(dano.get("frequencia", "turno")).strip() or "turno"
-        danos.append(f"{dano['sustentado']} de dano{tipo} por {frequencia} sustentado")
-    if danos:
-        linhas.append(", ".join(danos) + ".")
+        com_rotulo(
+            "Dano contínuo", f"{dano['sustentado']}{tipo} por {frequencia} sustentado",
+            f"{dano['sustentado']} de dano{tipo} por {frequencia} sustentado",
+            f"{dano['sustentado']} de dano",
+        )
     return linhas
 
 
 def linhas_gerais(
     perfil_original: dict[str, Any] | None,
     nome_feitico: str = "",
-) -> list[str]:
-    """Regras que todo feitiço tem: tipo, alcance, alvo, duração e contra-feitiços."""
+) -> list[tuple[str, str]]:
+    """Rótulo e valor do que todo feitiço tem: tipo, alcance, alvo, duração e contra-feitiços."""
     perfil = normalizar_perfil(perfil_original)
-    linhas: list[str] = []
-    if perfil.get("mira"):
-        mira = str(perfil["mira"])
-        detalhes = str(perfil.get("detalhes_mira", "")).strip().rstrip(".")
-        linhas.append(
-            f"Tipo de Feitiço: {mira} — {detalhes}."
-            if detalhes
-            else f"Tipo de Feitiço: {mira}."
-        )
-    if perfil.get("alcance"):
-        alcance = str(perfil["alcance"])
-        detalhes = str(perfil.get("detalhes_alcance", "")).strip().rstrip(".")
-        linhas.append(
-            f"Alcance: {alcance} — {detalhes}."
-            if detalhes
-            else f"Alcance: {alcance}."
-        )
-    if perfil.get("alvo"):
-        alvo = str(perfil["alvo"])
-        detalhes = (
-            str(perfil.get("area", "")).strip().rstrip(".")
-            if alvo == "Área"
-            else str(perfil.get("detalhes_alvo", "")).strip().rstrip(".")
-        )
-        linhas.append(
-            f"Alvo: {alvo} — {detalhes}." if detalhes else f"Alvo: {alvo}."
-        )
-    ativacao = str(perfil.get("ativacao", "")).strip()
-    if ativacao:
-        linhas.append(f"Tempo de Execução: {ativacao}.")
-    duracao = linha_duracao(perfil)
+    linhas: list[tuple[str, str]] = []
+    for rotulo, chave, detalhe in (
+        ("Tipo de Feitiço", "mira", "detalhes_mira"),
+        ("Alcance", "alcance", "detalhes_alcance"),
+        ("Alvo", "alvo", "area" if perfil.get("alvo") == "Área" else "detalhes_alvo"),
+        ("Tempo de Execução", "ativacao", ""),
+    ):
+        valor = str(perfil.get(chave, "")).strip()
+        detalhes = str(perfil.get(detalhe, "")).strip().rstrip(".") if detalhe else ""
+        if valor:
+            linhas.append((rotulo, f"{valor} — {detalhes}" if detalhes else valor))
     # A duração é uma regra própria e aparece mesmo quando a execução é instantânea.
+    duracao = linha_duracao(perfil).removeprefix("Duração: ").rstrip(".")
+    pv = str(perfil["protecao"].get("pv", "")).strip().rstrip(".")
+    if pv and duracao in {"", "Instantânea"}:
+        # Sem outro prazo, a proteção dura enquanto tiver vida.
+        duracao = "Especial — Enquanto houver vida"
+    if pv:
+        duracao = f"{duracao}{DIVISOR_PV}{pv}"
     if duracao:
-        linhas.append(duracao)
+        linhas.append(("Duração", duracao))
     if nome_feitico:
         anulados = perfil.get("contra_feitico", {}).get("feiticos", [])
-        contramagias = perfil.get("contramagia", [])
-        linhas.append(
-            f"Feitiços anulados por {nome_feitico}: "
-            f"{', '.join(anulados) if anulados else 'Nenhum (não é contra-feitiço).'}"
-        )
-        linhas.append(
-            f"Contra-feitiço de {nome_feitico}: "
-            f"{', '.join(contramagias) if contramagias else 'Nenhum.'}"
-        )
+        linhas.append((
+            f"Feitiços anulados por {nome_feitico}",
+            ", ".join(anulados) or "Nenhum (não é contra-feitiço)",
+        ))
+        linhas.append((
+            f"Contra-feitiço de {nome_feitico}",
+            ", ".join(perfil.get("contramagia", [])) or "Nenhum",
+        ))
         if perfil["bloqueio"]:
-            linhas.append(f"Defesas contra {nome_feitico}: {', '.join(perfil['bloqueio'])}")
+            linhas.append((f"Defesas contra {nome_feitico}", ", ".join(perfil["bloqueio"])))
     return linhas
 
 
 def descricao_publica(descricao: str, perfil: dict[str, Any] | None) -> str:
-    """Junta a narração e o que o feitiço faz, que aparece em negrito."""
+    """Texto da descrição: só a narração quando os efeitos têm um campo próprio.
+
+    Sem revisão não há esse campo, e as regras continuam em negrito no fim.
+    """
     narracao, regras = separar_regras(descricao)
     partes = [narracao] if narracao else []
-    partes.extend(f"**{linha}**" for linha in linhas_do_feitico(perfil, regras, descricao))
+    if not perfil:
+        partes.extend(f"**{linha}**" for linha in regras)
     return "\n".join(partes)
+
+
+def _em_campos(linhas: list[tuple[str, str]]) -> list[str]:
+    """Põe cada texto em uma caixinha, com o rótulo fora, no limite de cada campo."""
+    valores: list[str] = []
+    for rotulo, valor in linhas:
+        prefixo = f"**{rotulo}:** " if rotulo else ""
+        # Uma frase longa continua na caixinha seguinte, sem perder texto.
+        for parte in textwrap.wrap(
+            DIVISOR_PV.join(trecho.replace("`", "") for trecho in valor.split(DIVISOR_PV)),
+            LIMITE_VALOR_CAMPO - len(prefixo) - 2,
+            break_on_hyphens=False,
+        ):
+            texto, prefixo = f"{prefixo}`{parte}`", ""
+            if valores and len(valores[-1]) + len(texto) + 1 <= LIMITE_VALOR_CAMPO:
+                valores[-1] += f"\n{texto}"
+            else:
+                valores.append(texto)
+    return valores
+
+
+def efeitos_publicos(descricao: str, perfil: dict[str, Any] | None) -> list[str]:
+    """Texto do campo "Efeitos" de uma ficha revisada."""
+    if not perfil:
+        return []
+    return _em_campos(linhas_do_feitico(perfil, separar_regras(descricao)[1], descricao))
 
 
 def propriedades_magicas(
     perfil: dict[str, Any] | None,
     nome_feitico: str = "",
 ) -> list[str]:
-    """Texto do campo "Propriedades Mágicas", dividido se passar do limite do Discord."""
-    valores: list[str] = []
-    for linha in linhas_gerais(perfil, nome_feitico):
-        if len(linha) > LIMITE_VALOR_CAMPO - 2:
-            linha = f"{linha[:LIMITE_VALOR_CAMPO - 3]}…"
-        texto = f"`{linha}`"
-        if valores and len(valores[-1]) + len(texto) + 1 <= LIMITE_VALOR_CAMPO:
-            valores[-1] += f"\n{texto}"
-        else:
-            valores.append(texto)
-    return valores
+    """Texto do campo "Propriedades Mágicas"."""
+    return _em_campos(linhas_gerais(perfil, nome_feitico)) if perfil else []
 
 
 def encerramento_proprio(perfil: dict[str, Any]) -> bool:

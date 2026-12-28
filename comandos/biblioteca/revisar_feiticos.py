@@ -29,7 +29,6 @@ from utils.jogo.feiticos_combate import (
     TIPOS_COM_EFEITO,
     TIPOS_EFEITO,
     UNIDADES_DURACAO,
-    descricao_publica,
     encerramento_proprio,
     extrair_perfil,
     linha_duracao,

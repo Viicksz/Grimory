@@ -113,7 +113,7 @@ def ler_mecanicas(descricao: str) -> tuple[dict[str, Any], list[str]]:
     achados: list[str] = []
 
     dano: dict[str, str] = {}
-    iniciais = re.findall(rf"({DADOS})\s+de dano(?:\s+(?!(?:ao?|por|em|para|no|na)\b)([a-zà-ú]+))?", texto, re.IGNORECASE)
+    iniciais = re.findall(rf"({DADOS})\s+de dano(?:\s+(?:de\s+)?(?!(?:de|ao?|por|em|para|no|na)\b)([a-zà-ú]+))?", texto, re.IGNORECASE)
     # Fichas com uma tabela de danos dependem de uma escolha do mestre.
     if len(iniciais) == 1:
         dano["inicial"], dano["tipo_inicial"] = iniciais[0][0].replace(" ", ""), iniciais[0][1]
