@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import random
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 import discord
@@ -34,6 +35,7 @@ from utils.fichas.fichas import (
     EMOJIS_PASTAS_FICHA,
     ORDEM_PASTAS_FICHA,
     FichaPersonagem,
+    npc_nao_bruxo,
     PERICIAS,
     bonus_pericia,
     modificador,
@@ -482,17 +484,84 @@ def _ano_numerico(texto: str) -> int:
     return 8 if "18" in (texto or "") else 0
 
 
+def _usa_feiticos(ficha: object) -> bool:
+    """Só bruxos e mestiços de bruxo lançam feitiços; a aptidão não importa."""
+    if not isinstance(ficha, FichaPersonagem):
+        return False
+    if not npc_nao_bruxo(ficha):
+        return True
+    # O mestiço pode estar cadastrado como Semi-Humano.
+    return ficha.tipo_npc == "Semi-Humano" and (
+        "brux" in normalizar_rotulo(ficha.especie_npc)
+        or any(valor != 0 for valor in ficha.aptidoes.values())
+    )
+
+
+def _feitico_de_ano_superior(item: ItemIndice, ficha: FichaPersonagem) -> bool:
+    ano = _ano_numerico(campos_normalizados(item.entrada).get("ano de desbloqueio", ""))
+    return 0 < _ano_numerico(ficha.ano) < ano
+
+
 def _feitico_disponivel_para_ficha(
     item: ItemIndice,
     ficha: FichaPersonagem,
 ) -> bool:
+    """Diz se vale sugerir o feitiço; para lançar, qualquer um pode ser escolhido."""
     campos = campos_normalizados(item.entrada)
-    ano_ficha = _ano_numerico(ficha.ano)
-    ano_desbloqueio = _ano_numerico(campos.get("ano de desbloqueio", ""))
-    if not ano_ficha or not ano_desbloqueio or ano_ficha < ano_desbloqueio:
+    if not _ano_numerico(ficha.ano) or not _ano_numerico(campos.get("ano de desbloqueio", "")):
         return False
     aptidao = _categoria_aptidao(campos.get("categoria", ""))
-    return ficha.aptidoes.get(aptidao, 0) != 0
+    return not _feitico_de_ano_superior(item, ficha) and ficha.aptidoes.get(aptidao, 0) != 0
+
+
+def _defesas_registradas(ataque: ItemIndice | None) -> set[str]:
+    """Defesas que a revisão do ataque diz que o bloqueiam, sem anulá-lo."""
+    perfil = getattr(ataque.entrada, "perfil_combate", None) if ataque else None
+    return {normalizar_rotulo(nome) for nome in (perfil or {}).get("bloqueio", [])}
+
+
+def _eh_defesa(item: ItemIndice) -> bool:
+    perfil = perfil_de_combate(item.entrada)[0]
+    if perfil["defesa"]["momento"] != "Não é defesa" or (
+        normalizar_rotulo(item.nome) in PERFIS_REACAO_MAGICA
+    ):
+        return True
+    # Um feitiço que ataca pode ter PV por outro motivo, como o animal do Pullus.
+    tipos = perfil.get("tipos", [])
+    return "Proteção" in tipos and "Dano" not in tipos and bool(perfil["protecao"].get("pv"))
+
+
+def _defesa_so_de_reacao(item: ItemIndice) -> bool:
+    perfil = perfil_de_combate(item.entrada)[0]
+    momento = perfil["defesa"]["momento"]
+    if momento != "Não é defesa":
+        return momento == "Reação"
+    return perfil.get("tipo_acao") == "Reação" or (
+        normalizar_rotulo(item.nome) in PERFIS_REACAO_MAGICA
+    )
+
+
+def _anula(item: ItemIndice, ataque: ItemIndice | None) -> bool:
+    """Diz se um dos dois lados registra o feitiço como contra-feitiço do ataque."""
+    if ataque is None:
+        return False
+    perfil = getattr(item.entrada, "perfil_combate", None) or {}
+    perfil_ataque = getattr(ataque.entrada, "perfil_combate", None) or {}
+    return normalizar_rotulo(nome_base(ataque.nome)) in {
+        normalizar_rotulo(nome) for nome in perfil.get("contra_feitico", {}).get("feiticos", [])
+    } or normalizar_rotulo(item.nome) in {
+        normalizar_rotulo(nome) for nome in perfil_ataque.get("contramagia", [])
+    }
+
+
+def _defesa_cobre(item: ItemIndice, ataque: ItemIndice | None, *, lampejo: bool) -> bool:
+    """Diz se as fichas já garantem que a defesa bloqueia o ataque."""
+    return normalizar_rotulo(item.nome) in _defesas_registradas(ataque) or (
+        # Sem revisão, a leitura da descrição é só um palpite: o mestre confirma.
+        bool(getattr(item.entrada, "perfil_combate", None))
+        and not _anula(item, ataque)
+        and _reacao_magica_compativel(item, ataque, lampejo=lampejo)
+    )
 
 
 def _reacao_magica_compativel(
@@ -593,32 +662,103 @@ def _encontrar_feitico_combate(nome: str) -> ItemIndice | None:
     return _localizar_feitico(carregar_todos_feiticos(), nome)
 
 
-def _reacoes_magicas_disponiveis(
-    ficha: FichaPersonagem,
-    nome_ataque: str,
-    *,
-    lampejo: bool,
-) -> list[ItemIndice]:
+@dataclass
+class OpcaoReacao:
+    item: ItemIndice
+    cd: int
+    ajuste: int
+    ano_superior: bool
+    # As fichas já dizem que serve contra o ataque; nas outras, o mestre confirma.
+    indicada: bool
+
+    @property
+    def descricao(self) -> str:
+        ano = campos_normalizados(self.item.entrada).get("ano de desbloqueio", "").strip()
+        texto = f"CD {self.cd}"
+        if self.ajuste:
+            texto += f" (inclui +{self.ajuste} pela reação)"
+        return f"{texto} • feitiço do {ano}" if self.ano_superior else texto
+
+
+def _reacoes_ao_feitico(
+    ficha: FichaPersonagem, nome_ataque: str, *, lampejo: bool
+) -> tuple[list[OpcaoReacao], list[OpcaoReacao]]:
+    """Devolve os contra-feitiços do ataque e todas as defesas, da menor CD à maior.
+
+    Aptidão e ano não escondem nada: quem não os tem só passa com mais dificuldade.
+    """
     ataque = _encontrar_feitico_combate(nome_ataque)
-    return [
-        item
-        for item in carregar_todos_feiticos()
-        if _feitico_eh_reacao_magica(item)
-        and _feitico_disponivel_para_ficha(item, ficha)
-        and _reacao_magica_compativel(item, ataque, lampejo=lampejo)
+    contras: list[OpcaoReacao] = []
+    defesas: list[OpcaoReacao] = []
+    for item in carregar_todos_feiticos():
+        contra = _anula(item, ataque)
+        cobre = not contra and _defesa_cobre(item, ataque, lampejo=lampejo)
+        if not contra and not cobre and not _eh_defesa(item):
+            continue
+        try:
+            cd, _ = _cd_feitico_por_ficha(item, ficha)
+        except ValueError:
+            continue
+        ajuste = 0 if contra else _ajuste_cd_reacao(item)
+        opcao = OpcaoReacao(
+            item, cd + ajuste, ajuste, _feitico_de_ano_superior(item, ficha), contra or cobre
+        )
+        (contras if contra else defesas).append(opcao)
+    for opcoes in (contras, defesas):
+        opcoes.sort(key=lambda opcao: (opcao.cd, normalizar_rotulo(opcao.item.nome)))
+    return contras, defesas
+
+
+def _menus_de_reacao(opcoes: list[OpcaoReacao], callback) -> list[discord.ui.Select]:
+    """Mostra primeiro o que serve contra o ataque; cada menu do Discord aceita 25."""
+    indicadas = [opcao for opcao in opcoes if opcao.indicada]
+    outras = [opcao for opcao in opcoes if not opcao.indicada]
+    grupos = [
+        (titulo, lista[inicio:inicio + 25])
+        for titulo, lista in (
+            ("Servem contra este feitiço", indicadas),
+            ("Outras defesas" if indicadas else "Escolha a defesa", outras),
+        )
+        for inicio in range(0, len(lista), 25)
     ]
+    menus = []
+    for linha, (titulo, grupo) in enumerate(grupos[:4]):
+        menu = discord.ui.Select(
+            placeholder=titulo,
+            options=[
+                discord.SelectOption(
+                    label=opcao.item.nome[:100], value=str(indice),
+                    description=opcao.descricao[:100],
+                )
+                for indice, opcao in enumerate(grupo)
+            ],
+            row=linha,
+        )
+
+        async def escolher(interaction: discord.Interaction, menu=menu, grupo=grupo) -> None:
+            await callback(interaction, grupo[int(menu.values[0])])
+
+        menu.callback = escolher
+        menus.append(menu)
+    return menus
+
+
+AJUSTE_DEFESA_COMO_REACAO = 4
 
 
 def _ajuste_cd_reacao(item: ItemIndice) -> int:
-    perfil = getattr(item.entrada, "perfil_combate", None)
-    if perfil:
-        return int(perfil.get("defesa", {}).get("ajuste_cd_reacao", 0) or 0)
-    descricao = normalizar_rotulo(item.entrada.descricao)
-    encontrado = re.search(
-        r"(?:conjurad[oa]|usad[oa]) como reacao[^.]{0,100}?\+(\d+)",
-        descricao,
-    )
-    return int(encontrado.group(1)) if encontrado else 0
+    """Aumento da CD de uma defesa usada como reação.
+
+    Vale o número escrito na ficha; sem ele, +4. A defesa que já é de reação não aumenta.
+    """
+    escrito = int(perfil_de_combate(item.entrada)[0]["defesa"].get("ajuste_cd_reacao", 0) or 0)
+    if not escrito and not getattr(item.entrada, "perfil_combate", None):
+        encontrado = re.search(
+            r"(?:conjurad[oa]|usad[oa]) como reacao[^.]{0,100}?\+(\d+)",
+            normalizar_rotulo(item.entrada.descricao),
+        )
+        escrito = int(encontrado.group(1)) if encontrado else 0
+    return escrito or (0 if _defesa_so_de_reacao(item) else AJUSTE_DEFESA_COMO_REACAO)
 
 
 def _dano_feitico(item: ItemIndice) -> str:
@@ -1823,9 +1963,7 @@ class TipoAtaqueView(ViewUsuario):
         combate, _ = cog.localizar(combate_id)
         participante = combate.participante(participante_id)
         ficha = _ficha_participante(participante)
-        if not participante.acao_padrao_usada and isinstance(ficha, FichaPersonagem) and any(
-            valor != 0 for valor in ficha.aptidoes.values()
-        ):
+        if not participante.acao_padrao_usada and _usa_feiticos(ficha):
             feitico = discord.ui.Button(
                 label="Feitiço", emoji=EMOJI_FEITICO, style=discord.ButtonStyle.primary
             )
@@ -3399,22 +3537,19 @@ class ReacaoAtaqueView(discord.ui.View):
         combate, _ = self.cog.localizar(self.combate_id)
         alvo = combate.participante(self.alvo_id)
         ficha_alvo = _ficha_participante(alvo)
-        reacoes_magicas = (
-            _reacoes_magicas_disponiveis(
-                ficha_alvo,
-                self.nome_ataque,
-                lampejo=self.lampejo,
-            )
-            if isinstance(ficha_alvo, FichaPersonagem)
-            else []
+        self.contras, self.defesas = (
+            _reacoes_ao_feitico(ficha_alvo, self.nome_ataque, lampejo=self.lampejo)
+            if tipo == "feitico" and _usa_feiticos(ficha_alvo)
+            else ([], [])
         )
-        if tipo == "feitico" and reacoes_magicas:
-            contra = discord.ui.Button(
-                label="Contra-feitiço",
-                style=discord.ButtonStyle.primary,
-            )
-            contra.callback = self.contra_feitico
-            self.add_item(contra)
+        for label, opcoes, callback in (
+            ("Contra-feitiço", self.contras, self.contra_feitico),
+            ("Defesa como reação", self.defesas, self.defesa_como_reacao),
+        ):
+            if opcoes:
+                botao = discord.ui.Button(label=label, style=discord.ButtonStyle.primary)
+                botao.callback = callback
+                self.add_item(botao)
         ignorar = discord.ui.Button(label="Não reagir", style=discord.ButtonStyle.secondary)
         ignorar.callback = self.nao_reagir
         self.add_item(ignorar)
@@ -3474,6 +3609,14 @@ class ReacaoAtaqueView(discord.ui.View):
         self.add_item(botao)
 
     async def contra_feitico(self, interaction: discord.Interaction) -> None:
+        await self._abrir_reacao_magica(interaction, defesa=False)
+
+    async def defesa_como_reacao(self, interaction: discord.Interaction) -> None:
+        await self._abrir_reacao_magica(interaction, defesa=True)
+
+    async def _abrir_reacao_magica(
+        self, interaction: discord.Interaction, *, defesa: bool
+    ) -> None:
         retorno_embed = (
             interaction.message.embeds[0]
             if interaction.message.embeds
@@ -3483,8 +3626,7 @@ class ReacaoAtaqueView(discord.ui.View):
             content=None,
             embed=embed_painel_combate(
                 f"{EMOJI_DEFESA} Reação a {self.nome_ataque}",
-                "Escolha uma reação imediata compatível, disponível para o ano e "
-                "as aptidões mágicas desta ficha.",
+                "Escolha a defesa." if defesa else "Escolha o contra-feitiço.",
             ),
             view=ContraFeiticoCombateView(
                 self.cog,
@@ -3495,7 +3637,8 @@ class ReacaoAtaqueView(discord.ui.View):
                 self.atacante_id,
                 self.nome_ataque,
                 self.dano,
-                self.lampejo,
+                self.defesas if defesa else self.contras,
+                defesa,
                 self.painel_privado,
                 self.painel_usuario_id,
                 retorno_embed,
@@ -3787,7 +3930,8 @@ class ContraFeiticoCombateView(ViewUsuario):
         atacante_id: str = "",
         nome_ataque: str = "",
         dano: str = "",
-        lampejo: bool = False,
+        opcoes: list[OpcaoReacao] = (),
+        defesa: bool = False,
         painel_privado: discord.Message | None = None,
         painel_usuario_id: int = 0,
         retorno_embed: discord.Embed | None = None,
@@ -3809,29 +3953,9 @@ class ContraFeiticoCombateView(ViewUsuario):
         self.retorno_embed = retorno_embed
         self.retorno_view = retorno_view
         self.publico = publico
-        combate, _ = cog.localizar(combate_id)
-        alvo = combate.participante(alvo_id)
-        ficha = _ficha_participante(alvo)
-        itens = (
-            _reacoes_magicas_disponiveis(
-                ficha,
-                nome_ataque,
-                lampejo=lampejo,
-            )
-            if isinstance(ficha, FichaPersonagem)
-            else []
-        )
-        self.itens = itens[:25]
-        seletor = discord.ui.Select(
-            placeholder="Escolha o contra-feitiço",
-            options=[
-                discord.SelectOption(label=item.nome[:100], value=str(indice))
-                for indice, item in enumerate(self.itens)
-            ],
-        )
-        seletor.callback = self.selecionar
-        self.seletor = seletor
-        self.add_item(seletor)
+        self.defesa = defesa
+        for menu in _menus_de_reacao(list(opcoes), self.selecionar):
+            self.add_item(menu)
         voltar = discord.ui.Button(
             label="Voltar", style=discord.ButtonStyle.secondary, row=4
         )
@@ -3845,8 +3969,8 @@ class ContraFeiticoCombateView(ViewUsuario):
             view=self.retorno_view,
         )
 
-    async def selecionar(self, interaction: discord.Interaction) -> None:
-        item = self.itens[int(self.seletor.values[0])]
+    async def selecionar(self, interaction: discord.Interaction, opcao: OpcaoReacao) -> None:
+        item, cd, ajuste_reacao = opcao.item, opcao.cd, opcao.ajuste
         combate, _ = self.cog.localizar(self.combate_id)
         alvo = combate.participante(self.alvo_id)
         ficha = _ficha_participante(alvo)
@@ -3856,13 +3980,6 @@ class ContraFeiticoCombateView(ViewUsuario):
                 ephemeral=True,
             )
             return
-        try:
-            cd, _ = _cd_feitico_por_ficha(item, ficha)
-        except ValueError as erro:
-            await interaction.response.send_message(str(erro), ephemeral=True)
-            return
-        ajuste_reacao = _ajuste_cd_reacao(item)
-        cd += ajuste_reacao
         campos = campos_normalizados(item.entrada)
         aptidao = _categoria_aptidao(campos.get("categoria", ""))
         bonus = ficha.aptidoes.get(aptidao, 0)
@@ -3874,6 +3991,7 @@ class ContraFeiticoCombateView(ViewUsuario):
                 f"Aptidão: **{aptidao} {bonus:+d}**\n"
                 f"Dificuldade: **CD {cd}**"
                 + (f" *(inclui +{ajuste_reacao} pela reação)*" if ajuste_reacao else "")
+                + ("\nFeitiço de ano superior ao da ficha." if opcao.ano_superior else "")
             ),
             inline=False,
         )
@@ -3897,12 +4015,13 @@ class ContraFeiticoCombateView(ViewUsuario):
                 self.publico,
                 self.retorno_embed,
                 self.critico,
+                self.defesa,
             ),
         )
 
 
 class ExecutarContraFeiticoView(ViewUsuario):
-    def __init__(self, cog, usuario_id, combate_id, alvo_id, mensagem_id, nome, cd, bonus, atacante_id="", nome_ataque="", dano="", painel_privado=None, painel_usuario_id=0, publico=True, embed_base=None, critico=False):
+    def __init__(self, cog, usuario_id, combate_id, alvo_id, mensagem_id, nome, cd, bonus, atacante_id="", nome_ataque="", dano="", painel_privado=None, painel_usuario_id=0, publico=True, embed_base=None, critico=False, defesa=False):
         super().__init__(usuario_id)
         self.cog = cog
         self.combate_id = combate_id
@@ -3919,6 +4038,7 @@ class ExecutarContraFeiticoView(ViewUsuario):
         self.publico = publico
         self.embed_base = embed_base
         self.critico = critico
+        self.defesa = defesa
 
     @discord.ui.button(label="Voltar", style=discord.ButtonStyle.secondary, row=4)
     async def voltar(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
@@ -3950,6 +4070,7 @@ class ExecutarContraFeiticoView(ViewUsuario):
             self.embed_base,
             self.publico,
             self.critico,
+            self.defesa,
         )
 
     @discord.ui.button(label="Rolagem externa", style=discord.ButtonStyle.secondary)
@@ -3970,12 +4091,13 @@ class ExecutarContraFeiticoView(ViewUsuario):
                 self.publico,
                 self.embed_base,
                 self.critico,
+                self.defesa,
             )
         )
 
 
 class ContraFeiticoExternoModal(discord.ui.Modal):
-    def __init__(self, cog, combate_id, alvo_id, mensagem_id, nome, cd, atacante_id="", nome_ataque="", dano="", painel_privado=None, painel_usuario_id=0, publico=True, embed_base=None, critico=False):
+    def __init__(self, cog, combate_id, alvo_id, mensagem_id, nome, cd, atacante_id="", nome_ataque="", dano="", painel_privado=None, painel_usuario_id=0, publico=True, embed_base=None, critico=False, defesa=False):
         super().__init__(title=f"Rolagem externa — {nome[:25]}")
         self.cog = cog
         self.combate_id = combate_id
@@ -3991,6 +4113,7 @@ class ContraFeiticoExternoModal(discord.ui.Modal):
         self.publico = publico
         self.embed_base = embed_base
         self.critico = critico
+        self.defesa = defesa
         self.total = discord.ui.TextInput(label="Resultado total", max_length=8)
         self.add_item(self.total)
 
@@ -4019,6 +4142,7 @@ class ContraFeiticoExternoModal(discord.ui.Modal):
                 self.embed_base,
                 self.publico,
                 self.critico,
+                self.defesa,
             )
         except (ValueError, discord.HTTPException) as erro:
             await interaction.followup.send(str(erro), ephemeral=True)
@@ -5272,11 +5396,26 @@ class CombateCog(commands.Cog, name="Combate"):
         )
         if not barreiras_ativas(alvo):
             return view
+        defesas = (
+            _defesas_registradas(_encontrar_feitico_combate(nome))
+            if tipo == "feitico"
+            else set()
+        )
+        seguram = [
+            efeito["nome"]
+            for efeito in barreiras_ativas(alvo)
+            if normalizar_rotulo(nome_base(efeito["nome"])) in defesas
+        ]
         embed.add_field(
             name=f"{EMOJI_DEFESA} Há uma barreira no caminho",
             value="\n".join(
                 descrever_efeito(efeito, completo=True) for efeito in barreiras_ativas(alvo)
-            )[:900]
+            )[:800]
+            + (
+                f"\n✨ Pela ficha de {nome}, {', '.join(seguram)} bloqueia este feitiço."[:180]
+                if seguram
+                else ""
+            )
             + "\nEla segura este ataque?",
             inline=False,
         )
@@ -5693,6 +5832,7 @@ class CombateCog(commands.Cog, name="Combate"):
         embed_base: discord.Embed | None = None,
         publico: bool = True,
         critico: bool = False,
+        defesa: bool = False,
     ) -> None:
         def registrar(atual: Combate) -> None:
             nonlocal detalhe
@@ -5714,12 +5854,27 @@ class CombateCog(commands.Cog, name="Combate"):
             mensagem = await canal.fetch_message(mensagem_id)
             embed = mensagem.embeds[0] if mensagem.embeds else discord.Embed(color=COR_COMBATE)
         sucesso = total >= cd
+        if defesa:
+            ataque = _encontrar_feitico_combate(nome_ataque)
+            item = _encontrar_feitico_combate(nome)
+            coberto = item is not None and _defesa_cobre(
+                item, ataque, lampejo=ataque is not None and _feitico_eh_lampejo(ataque)
+            )
+            resultado = (
+                "**Bloqueado.**"
+                if coberto
+                else "**Bloqueado**, se o mestre confirmar que a defesa cobre este ataque."
+            )
+        else:
+            resultado = (
+                "**Execução bem-sucedida.** O mestre confirma se o contra-feitiço é adequado ao ataque."
+            )
         embed.add_field(
-            name=f"Contra-feitiço — {nome}",
+            name=f"{'Defesa' if defesa else 'Contra-feitiço'} — {nome}",
             value=(
                 f"{alvo.nome}: {detalhe} = **{total}** • CD **{cd}**\n"
                 + (
-                    "**Execução bem-sucedida.** O mestre confirma se o contra-feitiço é adequado ao ataque."
+                    resultado
                     if sucesso
                     else "**A execução falhou; o ataque atingiu o alvo.**"
                 )

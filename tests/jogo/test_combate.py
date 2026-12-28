@@ -592,7 +592,7 @@ class InterfaceCombateTests(unittest.TestCase):
             )
             self.assertEqual(
                 [getattr(item, "label", None) for item in menu_sem_magia.children],
-                ["Voltar"],
+                ["Feitiço", "Voltar"],
             )
 
     def test_personagem_usa_armas_e_pocoes_exclusivamente_do_inventario(self) -> None:

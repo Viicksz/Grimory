@@ -15,6 +15,10 @@ from comandos.jogo.combate import (
     AlvosAreaView,
     AtaqueExternoModal,
     BarreiraAtaqueView,
+    TipoAtaqueView,
+    _ajuste_cd_reacao,
+    _menus_de_reacao,
+    _reacoes_ao_feitico,
     CategoriaFeiticoCombateView,
     CombateCog,
     ControleCombateView,
@@ -463,6 +467,155 @@ class FluxoDiscordTests(unittest.IsolatedAsyncioTestCase):
                 barreiras = barreiras_ativas(self.vilao)
                 self.assertEqual(barreiras[0]["pv"] if barreiras else None, pv)
                 self.assertEqual(any(e.get("condicao") for e in self.vilao.efeitos), pv is None)
+
+    async def test_defesa_como_reacao_diz_so_bloqueado(self) -> None:
+        self.feiticos["Laço"].entrada.perfil_combate["bloqueio"] = ["Protego"]
+        for ataque, defesa, titulo, texto in (
+            ("Laço", True, "Defesa — Protego", "**Bloqueado.**"),
+            ("Raio", True, "Defesa — Protego", "se o mestre confirmar"),
+            ("Raio", False, "Contra-feitiço — Protego", "Execução bem-sucedida"),
+        ):
+            with self.subTest(ataque=ataque, defesa=defesa):
+                self.vilao.efeitos.clear()
+                mensagem = self.interacao().message
+                await self.cog.publicar_contra_feitico(
+                    "x", 5, self.vilao.identificador, "Protego", 20, 10, "d20",
+                    self.ana.identificador, ataque, "", mensagem_direta=mensagem,
+                    embed_base=discord.Embed(), defesa=defesa,
+                )
+                campo = mensagem.edit.await_args.kwargs["embed"].fields[0]
+                self.assertEqual(campo.name, titulo)
+                self.assertIn(texto, campo.value)
+
+    async def test_barreira_mostra_quando_a_ficha_diz_que_ela_bloqueia(self) -> None:
+        aplicar_feitico(
+            self.combate, self.vilao.identificador, self.vilao.identificador,
+            "Protego", perfil(**ESCUDO),
+        )
+        for registradas, avisa in (([], False), (["Protego"], True)):
+            self.feiticos["Raio"].entrada.perfil_combate["bloqueio"] = registradas
+            await self.atacar("Raio", self.vilao)
+            embed = self.cog.publicar_atualizacao.await_args.args[1]
+            self.assertEqual("Protego bloqueia este feitiço" in str(embed.to_dict()), avisa)
+
+    def defesas_da_ficha(self):
+        """Ficha do 4º ano, com aptidão só em Duelos, e as defesas da biblioteca."""
+        def feitico(nome, ano, categoria="Duelos", cd=16, **dados):
+            novo = item(nome, dados)
+            novo.entrada.campos.update({
+                "Categoria": categoria, "Ano de desbloqueio": ano,
+                "Dificuldade por ano": f"4º Ano: {cd}+",
+            })
+            return novo
+
+        escudo = {"tipos": ["Proteção"], "protecao": {"pv": "4", "cobertura": "", "reducao": ""}}
+        itens = [
+            feitico("Escudo", "3º Ano", **escudo),
+            feitico("Desvio", "3º Ano", defesa={"momento": "Reação"}),
+            feitico("Muralha", "7º Ano", cd=25, **escudo),
+            feitico("Sem Aptidão", "1º Ano", "Encantamentos", **escudo),
+            feitico("Raio", "1º Ano", tipos=["Dano"], contramagia=["Desfaz"]),
+            feitico("Desfaz", "1º Ano", tipos=["Utilidade"]),
+        ]
+        ficha = FichaPersonagem.__new__(FichaPersonagem)
+        ficha.ano, ficha.aptidoes = "4º Ano", {"Duelos": 2, "Encantamentos": 0}
+        ficha.grupo, ficha.tipo_npc, ficha.especie_npc = "Grifinória", "", ""
+        return ficha, itens
+
+    async def test_reacoes_mostram_tudo_e_somam_quatro(self) -> None:
+        ficha, itens = self.defesas_da_ficha()
+        raio = next(opcao for opcao in itens if opcao.nome == "Raio")
+        with (
+            patch("comandos.jogo.combate.carregar_todos_feiticos", return_value=itens),
+            patch("comandos.jogo.combate._encontrar_feitico_combate", return_value=raio),
+        ):
+            contras, defesas = _reacoes_ao_feitico(ficha, "Raio", lampejo=False)
+            self.assertEqual([(o.item.nome, o.cd) for o in contras], [("Desfaz", 16)])
+            # A defesa que já é de reação não ganha +4; sem aptidão ou de outro ano, aparece.
+            self.assertEqual(
+                [(o.item.nome, o.cd, o.ano_superior) for o in defesas],
+                [
+                    ("Desvio", 16, False), ("Escudo", 20, False),
+                    ("Sem Aptidão", 20, False), ("Muralha", 29, True),
+                ],
+            )
+            raio.entrada.perfil_combate["bloqueio"] = ["Muralha"]
+            _, defesas = _reacoes_ao_feitico(ficha, "Raio", lampejo=False)
+        menus = _menus_de_reacao(defesas, None)
+        self.assertEqual(
+            [[opcao.label for opcao in menu.options] for menu in menus],
+            [["Muralha"], ["Desvio", "Escudo", "Sem Aptidão"]],
+        )
+        self.assertEqual([len(m.options) for m in _menus_de_reacao(defesas[:1] * 30, None)], [25, 5])
+
+    async def test_aumento_escrito_na_ficha_vale_mais_que_o_padrao(self) -> None:
+        for defesa, esperado in (
+            ({"momento": "Antecipada"}, 4),
+            ({"momento": "Ambas", "ajuste_cd_reacao": 6}, 6),
+            ({"momento": "Reação"}, 0),
+        ):
+            with self.subTest(defesa=defesa):
+                self.assertEqual(_ajuste_cd_reacao(item("X", {"defesa": defesa})), esperado)
+
+    async def test_botao_de_defesa_como_reacao_abre_com_a_cd(self) -> None:
+        ficha, itens = self.defesas_da_ficha()
+        ficha.aptidoes = {}
+        self.ana.acao_padrao_usada = False
+        with (
+            patch("comandos.jogo.combate.carregar_todos_feiticos", return_value=itens),
+            patch("comandos.jogo.combate._encontrar_feitico_combate", return_value=itens[4]),
+            patch("comandos.jogo.combate._ficha_participante", return_value=ficha),
+            patch("comandos.jogo.combate._armas_participante", return_value=[]),
+        ):
+            turno = TipoAtaqueView(self.cog, 1, "x", self.ana.identificador)
+            self.assertEqual([b.label for b in turno.children], ["Feitiço", "Voltar"])
+            reacao = ReacaoAtaqueView(
+                self.cog, "x", self.vilao.identificador, 15, tipo="feitico", lampejo=False,
+                nome_ataque="Raio",
+            )
+            botoes = {botao.label: botao for botao in reacao.children}
+            self.assertIn("Contra-feitiço", botoes)
+            interacao = self.interacao()
+            await botoes["Defesa como reação"].callback(interacao)
+            menu = interacao.response.edit_message.await_args.kwargs["view"].children[0]
+            self.assertEqual(
+                menu.options[-1].description, "CD 29 (inclui +4 pela reação) • feitiço do 7º Ano"
+            )
+            menu._values = [menu.options[-1].value]
+            await menu.callback(interacao)
+        aberta = interacao.response.edit_message.await_args.kwargs["view"]
+        self.assertEqual((aberta.nome, aberta.cd, aberta.defesa), ("Muralha", 29, True))
+
+    async def test_so_bruxos_e_mesticos_usam_feiticos(self) -> None:
+        self.ana.acao_padrao_usada = False
+        for grupo, tipo, especie, aptidoes, usa in (
+            ("Sonserina", "", "", {}, True),
+            ("NPCs", "Bruxo(a)", "", {}, True),
+            ("NPCs", "Semi-Humano", "Meio-gigante e bruxo", {}, True),
+            ("NPCs", "Semi-Humano", "Meio-veela", {"Duelos": 1}, True),
+            ("NPCs", "Semi-Humano", "Centauro", {"Duelos": 0}, False),
+            ("NPCs", "Humano/Trouxa", "", {}, False),
+            ("NPCs", "Espírito", "", {}, False),
+        ):
+            ficha, itens = self.defesas_da_ficha()
+            ficha.grupo, ficha.tipo_npc, ficha.especie_npc = grupo, tipo, especie
+            ficha.aptidoes = aptidoes
+            with (
+                self.subTest(tipo=tipo, especie=especie),
+                patch("comandos.jogo.combate.carregar_todos_feiticos", return_value=itens),
+                patch("comandos.jogo.combate._encontrar_feitico_combate", return_value=itens[4]),
+                patch("comandos.jogo.combate._ficha_participante", return_value=ficha),
+                patch("comandos.jogo.combate._armas_participante", return_value=[]),
+            ):
+                turno = TipoAtaqueView(self.cog, 1, "x", self.ana.identificador)
+                reacao = ReacaoAtaqueView(
+                    self.cog, "x", self.vilao.identificador, 15, tipo="feitico", lampejo=False,
+                    nome_ataque="Raio",
+                )
+                self.assertEqual("Feitiço" in [b.label for b in turno.children], usa)
+                rotulos = [b.label for b in reacao.children]
+                self.assertEqual("Defesa como reação" in rotulos, usa)
+                self.assertEqual("Contra-feitiço" in rotulos, usa)
 
     async def test_lista_de_alvos_e_menu_de_sugestoes(self) -> None:
         base = dict(tipo="feitico", bonus=0, cd=10, lampejo=False, dano="", externo=False)

@@ -13,14 +13,19 @@ from comandos.biblioteca.revisar_feiticos import (
     DefesaContraView,
     DuracaoView,
     EditorFeiticoView,
+    EstadoSelecaoContramagia,
     LancamentoView,
+    LimparContramagiasView,
     ReacaoView,
+    SeletorContramagiaFeiticoView,
     SessaoFeitico,
     TextosModal,
     TiposFeiticoView,
+    _confirmar_selecao_contramagia,
     _mensagens_da_thread,
     classificacao_revisao,
     embeds_etapa,
+    linhas_da_etapa,
     resumo_perfil,
     grupos_revisao,
     sincronizar_feiticos_completos,
@@ -37,6 +42,7 @@ from utils.jogo.feiticos_combate import (
     propriedades_magicas,
     separar_regras,
     extrair_perfil,
+    linhas_do_feitico,
     limpar_mecanicas_legadas,
     normalizar_perfil,
     pendencias,
@@ -307,6 +313,73 @@ class PerfilFeiticoCombateTests(unittest.TestCase):
         rotulos = self._rotulos(DefesaContraView(1, sessao))
         for esperado in ("Detalhes da defesa", "Feitiços que este anula", "Feitiços que anulam este"):
             self.assertIn(esperado, rotulos)
+
+    def test_defesas_que_bloqueiam_ficam_separadas_dos_contra_feiticos(self) -> None:
+        sessao = self._sessao(contramagia=["Finite Encantatem"])
+        estado = EstadoSelecaoContramagia("defesas", ["Protego Totalum", "Protego"], [])
+        with patch.object(SessaoFeitico, "salvar_rascunho"):
+            _confirmar_selecao_contramagia(sessao, estado)
+        self.assertEqual(sessao.perfil["bloqueio"], ["Protego Totalum", "Protego"])
+        self.assertEqual(sessao.perfil["contramagia"], ["Finite Encantatem"])
+        tela = "\n".join(linhas_da_etapa(sessao, "defesa"))
+        self.assertIn("É anulado por: **Finite Encantatem**", tela)
+        self.assertIn("É bloqueado por: **Protego Totalum, Protego**", tela)
+        ficha = "\n".join(propriedades_magicas(sessao.perfil, "Teste"))
+        self.assertIn("Defesas contra Teste: Protego Totalum, Protego", ficha)
+        rotulos = self._rotulos(DefesaContraView(1, sessao))
+        for esperado in ("Defesas que bloqueiam este", "Remover das defesas"):
+            self.assertIn(esperado, rotulos)
+
+    def test_escolher_e_remover_uma_defesa_pelas_telas(self) -> None:
+        sessao = self._sessao()
+        grupo = ("Ano", "1º Ano", [Path("Protego.md"), Path("Lumos.md")])
+        tela = SeletorContramagiaFeiticoView(1, sessao, "DCAT", grupo, "defesas")
+        self.assertIsNone(tela.children[0].options[0].description)
+        interacao = MagicMock(data={"values": ["Protego"]})
+        interacao.response.edit_message = AsyncMock()
+        asyncio.run(tela.selecionar(interacao))
+        enviado = interacao.response.edit_message.await_args.kwargs
+        self.assertIn("Defesas contra Teste:** Protego (pendente)", enviado["embed"].description)
+        self._usar(enviado["view"].confirmar)
+        self.assertEqual(sessao.perfil["bloqueio"], ["Protego"])
+        self._usar(LimparContramagiasView(1, sessao, ["Protego"], destino="defesas").confirmar)
+        self.assertEqual(sessao.perfil["bloqueio"], [])
+
+    def test_perfil_antigo_sem_defesas_continua_valendo(self) -> None:
+        perfil = perfil_completo()
+        perfil.pop("bloqueio", None)
+        self.assertEqual(normalizar_perfil(perfil)["bloqueio"], [])
+        self.assertNotIn("Defesas contra", "\n".join(propriedades_magicas(perfil, "Teste")))
+
+    def test_usos_saem_com_o_nome_e_o_efeito_uma_vez_so(self) -> None:
+        # Caso real do Fragilis: o mesmo efeito guardado no uso, na regra e na reação.
+        debuff = "ecebem debuff de 1d4+1 em todos os testes de Fortitude e +3 de dano"
+        perfil = normalizar_perfil({
+            "usos": [
+                {"nome": "Objetos", "cd": "", "texto": "Reduz os Pontos de Vida do alvo para 2."},
+                {"nome": "Seres vivos", "cd": "", "texto": f"R{debuff}."},
+            ],
+            "efeito_combate": {"condicao": "", "regra": f"Seres vivos r{debuff}"},
+            "detalhes_resposta": f"Seres vivos: r{debuff}.",
+        })
+        self.assertEqual(
+            linhas_do_feitico(perfil, [], "Enfraquece o alvo."),
+            ["Objetos: Reduz os Pontos de Vida do alvo para 2.", f"Seres vivos: R{debuff}."],
+        )
+        perfil["usos"][1]["nome"] = "Criaturas"
+        self.assertEqual(len(linhas_do_feitico(perfil, [], "")), 2)
+        perfil["detalhes_resposta"] = "O alvo faz um teste de Vontade para resistir."
+        self.assertEqual(len(linhas_do_feitico(perfil, [], "")), 3)
+
+    def test_uso_lido_da_ficha_nao_repete_o_nome(self) -> None:
+        perfil = normalizar_perfil({"usos": [
+            {"nome": "Objetos médios", "cd": "+2", "texto": "Objetos médios, como cadeiras."},
+            {"nome": "Contra aranhas", "cd": "+2", "texto": "Causa mais dano."},
+        ]})
+        self.assertEqual(
+            linhas_do_feitico(perfil),
+            ["+2 CD: Objetos médios, como cadeiras.", "Contra aranhas (+2 CD): Causa mais dano."],
+        )
 
     def test_ficha_nova_vem_preenchida_e_ficha_salva_nao_muda(self) -> None:
         modulo = "comandos.biblioteca.revisar_feiticos."

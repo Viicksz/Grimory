@@ -792,7 +792,7 @@ ETAPAS = (
     Etapa(
         "defesa",
         "Defesa e contra-feitiços",
-        "Etapa opcional: se o feitiço não serve de defesa e não tem contra-feitiço, pode seguir.",
+        "Etapa opcional: se nada aqui se aplica ao feitiço, pode seguir.",
         ("ocasiões da defesa",),
     ),
 )
@@ -901,6 +901,7 @@ def linhas_da_etapa(sessao: SessaoFeitico, chave: str) -> list[str]:
         f"Uso como defesa: {_com_detalhes(momento, propriedades if momento != 'Não é defesa' else '')}",
         f"Este feitiço anula: **{', '.join(_nomes_contramagia(perfil, 'alvos')) or 'Nenhum'}**",
         f"É anulado por: **{', '.join(_nomes_contramagia(perfil, 'propria')) or 'Nenhum'}**",
+        f"É bloqueado por: **{', '.join(_nomes_contramagia(perfil, 'defesas')) or 'Nenhuma defesa'}**",
     ]
 
 
@@ -1685,10 +1686,13 @@ class DefesaContraView(EtapaView):
             self._botao("Detalhes da defesa", self.detalhes_defesa, 1)
         self._botao("Feitiços que este anula", self.escolher_anulados, 2)
         self._botao("Feitiços que anulam este", self.escolher_contra_de, 2)
+        self._botao("Defesas que bloqueiam este", self.escolher_defesas, 2)
         if _nomes_contramagia(perfil, "alvos"):
             self._botao("Remover dos que este anula", self.limpar_anulados, 3)
         if _nomes_contramagia(perfil, "propria"):
             self._botao("Remover dos que anulam este", self.limpar_contra_de, 3)
+        if _nomes_contramagia(perfil, "defesas"):
+            self._botao("Remover das defesas", self.limpar_defesas, 3)
 
     async def selecionar_momento(self, interaction):
         self.sessao.perfil.setdefault("defesa", {})["momento"] = self.momento.values[0]
@@ -1713,6 +1717,12 @@ class DefesaContraView(EtapaView):
             f"Escolha quais feitiços anulam **{self.sessao.arquivo.stem}**.",
         )
 
+    async def escolher_defesas(self, interaction):
+        await self._escolher(
+            interaction, "defesas", "Defesas que bloqueiam este",
+            f"Escolha quais defesas bloqueiam **{self.sessao.arquivo.stem}**.",
+        )
+
     async def _escolher(self, interaction, destino, titulo, texto):
         await interaction.response.edit_message(
             embed=embed_painel(
@@ -1726,6 +1736,9 @@ class DefesaContraView(EtapaView):
 
     async def limpar_contra_de(self, interaction):
         await abrir_limpeza_contramagia(interaction, self.usuario_id, self.sessao, "propria")
+
+    async def limpar_defesas(self, interaction):
+        await abrir_limpeza_contramagia(interaction, self.usuario_id, self.sessao, "defesas")
 
 
 VIEWS_ETAPAS = {
@@ -1857,6 +1870,33 @@ def _grupos_contramagia(categoria: str) -> list[tuple[str, str, list[Path]]]:
     return grupos_revisao(arquivos_categoria(categoria))
 
 
+def _rotulo_vinculo(sessao: SessaoFeitico, destino: str) -> str:
+    if destino == "defesas":
+        return f"Defesas contra {sessao.arquivo.stem}"
+    if destino == "alvos":
+        return f"Feitiços anulados por {sessao.arquivo.stem}"
+    return f"Contra-feitiço de {sessao.arquivo.stem}"
+
+
+def _titulo_escolha(destino: str) -> str:
+    return "Escolher defesa" if destino == "defesas" else "Escolher contra-feitiço"
+
+
+def _titulo_limpeza(destino: str) -> str:
+    return (
+        "Remover defesas" if destino == "defesas" else "Limpar relação de contra-feitiço"
+    )
+
+
+def _guardar_nomes_vinculo(perfil: dict[str, Any], destino: str, nomes: list[str]) -> None:
+    if destino == "defesas":
+        perfil["bloqueio"] = list(nomes)
+    elif destino == "propria":
+        perfil["contramagia"] = list(nomes)
+    else:
+        perfil.setdefault("contra_feitico", {})["feiticos"] = list(nomes)
+
+
 @dataclass
 class EstadoSelecaoContramagia:
     destino: str
@@ -1868,6 +1908,8 @@ class EstadoSelecaoContramagia:
 def _nomes_contramagia(perfil: dict[str, Any], destino: str) -> list[str]:
     if destino == "propria":
         nomes = perfil.get("contramagia", [])
+    elif destino == "defesas":
+        nomes = perfil.get("bloqueio", [])
     else:
         contra = perfil.get("contra_feitico") or {}
         nomes = contra.get("feiticos", []) if isinstance(contra, dict) else []
@@ -1890,12 +1932,7 @@ def _estado_selecao_contramagia(
     contra_atual = ", ".join(nomes) or "--"
     if pendente:
         contra_atual += " (pendente)"
-    rotulo = (
-        f"Feitiços anulados por {sessao.arquivo.stem}"
-        if destino == "alvos"
-        else f"Contra-feitiço de {sessao.arquivo.stem}"
-    )
-    return f"**{rotulo}:** {contra_atual}"
+    return f"**{_rotulo_vinculo(sessao, destino)}:** {contra_atual}"
 
 
 def _referencias_contramagia() -> dict[str, list[str]]:
@@ -1922,12 +1959,7 @@ def _referencias_contramagia() -> dict[str, list[str]]:
 
 
 def _confirmar_selecao_contramagia(sessao: SessaoFeitico, estado: EstadoSelecaoContramagia) -> None:
-    if estado.destino == "propria":
-        sessao.perfil["contramagia"] = list(estado.nomes)
-    else:
-        contra = sessao.perfil.setdefault("contra_feitico", {})
-        contra["habilitado"] = True
-        contra["feiticos"] = list(estado.nomes)
+    _guardar_nomes_vinculo(sessao.perfil, estado.destino, estado.nomes)
     sessao.perfil = normalizar_perfil(sessao.perfil)
     sessao.salvar_rascunho()
 
@@ -1948,10 +1980,14 @@ class SeletorContramagiaCategoriaView(ViewPrivada):
             discord.SelectOption(label=nome[:100], value=nome)
             for nome in categorias[:24]
         ]
-        if destino == "propria":
+        if destino != "alvos":
             opcoes.insert(0, discord.SelectOption(label="Nenhum", value="__nenhum__"))
         seletor = discord.ui.Select(
-            placeholder="Escolha a categoria do contra-feitiço",
+            placeholder=(
+                "Escolha a categoria da defesa"
+                if destino == "defesas"
+                else "Escolha a categoria do contra-feitiço"
+            ),
             options=opcoes,
             row=0,
         )
@@ -1968,14 +2004,9 @@ class SeletorContramagiaCategoriaView(ViewPrivada):
         categoria = interaction.data["values"][0]
         if categoria == "__nenhum__":
             self.estado.nomes = []
-            titulo = (
-                "Feitiços anulados por este feitiço"
-                if self.destino == "alvos"
-                else "Contra-feitiços deste feitiço"
-            )
             await interaction.response.edit_message(
                 embed=embed_painel(
-                    titulo,
+                    _titulo_escolha(self.destino),
                     f"{_estado_selecao_contramagia(self.sessao, self.estado, self.destino)}\nNenhum vínculo selecionado. Confirme para salvar.",
                 ),
                 view=self,
@@ -1986,7 +2017,7 @@ class SeletorContramagiaCategoriaView(ViewPrivada):
         texto = f"{_estado_selecao_contramagia(self.sessao, self.estado, self.destino)}\nCategoria: **{categoria}**\nEscolha o ano de desbloqueio ou a subcategoria."
         if not grupos:
             texto = f"Não há feitiços disponíveis na categoria **{categoria}**."
-        await interaction.response.edit_message(embed=embed_painel("Escolher contra-feitiço", texto), view=view)
+        await interaction.response.edit_message(embed=embed_painel(_titulo_escolha(self.destino), texto), view=view)
 
     async def voltar(self, interaction):
         await _retornar_da_selecao_contramagia(interaction, self.sessao, self.destino)
@@ -2022,10 +2053,10 @@ class SeletorContramagiaGrupoView(ViewPrivada):
     async def selecionar(self, interaction):
         grupo = self.grupos[int(interaction.data["values"][0])]
         view = SeletorContramagiaFeiticoView(self.usuario_id, self.sessao, self.categoria, grupo, self.destino, estado=self.estado)
-        await interaction.response.edit_message(embed=embed_painel("Escolher contra-feitiço", f"{_estado_selecao_contramagia(self.sessao, self.estado, self.destino)}\nCategoria: **{self.categoria}**\n{grupo[0]}: **{grupo[1]}**\nSelecione um ou mais feitiços."), view=view)
+        await interaction.response.edit_message(embed=embed_painel(_titulo_escolha(self.destino), f"{_estado_selecao_contramagia(self.sessao, self.estado, self.destino)}\nCategoria: **{self.categoria}**\n{grupo[0]}: **{grupo[1]}**\nSelecione um ou mais feitiços."), view=view)
 
     async def voltar(self, interaction):
-        await interaction.response.edit_message(embed=embed_painel("Escolher contra-feitiço", "Escolha primeiro a categoria."), view=SeletorContramagiaCategoriaView(self.usuario_id, self.sessao, self.destino, self.estado))
+        await interaction.response.edit_message(embed=embed_painel(_titulo_escolha(self.destino), "Escolha primeiro a categoria."), view=SeletorContramagiaCategoriaView(self.usuario_id, self.sessao, self.destino, self.estado))
 
     async def confirmar(self, interaction):
         _confirmar_selecao_contramagia(self.sessao, self.estado)
@@ -2043,7 +2074,10 @@ class SeletorContramagiaFeiticoView(ViewPrivada):
         self.pagina = max(0, min(pagina, len(self.paginas) - 1))
         arquivos = self.paginas[self.pagina]
         if self.estado.referencias is None:
-            self.estado.referencias = _referencias_contramagia()
+            # Uma defesa bloqueia vários feitiços: não há vínculo anterior a avisar.
+            self.estado.referencias = (
+                {} if destino == "defesas" else _referencias_contramagia()
+            )
         referencias = self.estado.referencias
         if arquivos:
             seletor = discord.ui.Select(
@@ -2055,9 +2089,13 @@ class SeletorContramagiaFeiticoView(ViewPrivada):
                         label=arquivo.stem[:100],
                         value=arquivo.stem,
                         description=(
-                            "Já é contra-feitiço de: "
-                            + ", ".join(referencias.get(arquivo.stem.casefold(), []))
-                        )[:100] or None,
+                            None
+                            if destino == "defesas"
+                            else (
+                                "Já é contra-feitiço de: "
+                                + ", ".join(referencias.get(arquivo.stem.casefold(), []))
+                            )[:100]
+                        ),
                         default=arquivo.stem in self.estado.nomes,
                     )
                     for arquivo in arquivos
@@ -2099,7 +2137,7 @@ class SeletorContramagiaFeiticoView(ViewPrivada):
         texto = _estado_selecao_contramagia(self.sessao, self.estado, self.destino)
         if avisos:
             texto += "\n\n**Vínculos existentes:**\n" + "\n".join(avisos)
-        await interaction.response.edit_message(embed=embed_painel("Escolher contra-feitiço", texto), view=view)
+        await interaction.response.edit_message(embed=embed_painel(_titulo_escolha(self.destino), texto), view=view)
 
     async def pagina_anterior(self, interaction):
         await self._trocar_pagina(interaction, self.pagina - 1)
@@ -2111,14 +2149,14 @@ class SeletorContramagiaFeiticoView(ViewPrivada):
         view = SeletorContramagiaFeiticoView(self.usuario_id, self.sessao, self.categoria, self.grupo, self.destino, pagina, self.estado)
         await interaction.response.edit_message(
             embed=embed_painel(
-                "Escolher contra-feitiço",
+                _titulo_escolha(self.destino),
                 _estado_selecao_contramagia(self.sessao, self.estado, self.destino),
             ),
             view=view,
         )
 
     async def voltar(self, interaction):
-        await interaction.response.edit_message(embed=embed_painel("Escolher contra-feitiço", f"{_estado_selecao_contramagia(self.sessao, self.estado, self.destino)}\nCategoria: **{self.categoria}**\nEscolha o ano de desbloqueio ou a subcategoria."), view=SeletorContramagiaGrupoView(self.usuario_id, self.sessao, self.categoria, self.destino, self.estado))
+        await interaction.response.edit_message(embed=embed_painel(_titulo_escolha(self.destino), f"{_estado_selecao_contramagia(self.sessao, self.estado, self.destino)}\nCategoria: **{self.categoria}**\nEscolha o ano de desbloqueio ou a subcategoria."), view=SeletorContramagiaGrupoView(self.usuario_id, self.sessao, self.categoria, self.destino, self.estado))
 
     async def confirmar(self, interaction):
         _confirmar_selecao_contramagia(self.sessao, self.estado)
@@ -2128,7 +2166,7 @@ class SeletorContramagiaFeiticoView(ViewPrivada):
 async def abrir_limpeza_contramagia(interaction, usuario_id, sessao, destino):
     await interaction.response.edit_message(
         embed=embed_painel(
-            "Limpar relação de contra-feitiço",
+            _titulo_limpeza(destino),
             f"{_estado_selecao_contramagia(sessao, None, destino)}\nSelecione quais feitiços deseja remover.",
         ),
         view=LimparContramagiasView(usuario_id, sessao, destino=destino),
@@ -2184,11 +2222,7 @@ class LimparContramagiasView(ViewPrivada):
         texto_contra = ", ".join(restantes) or "Nenhum"
         if self.selecionados:
             texto_contra += " (pendente)"
-        if self.destino == "alvos":
-            rotulo = f"Feitiços anulados por {self.sessao.arquivo.stem}"
-        else:
-            rotulo = f"Contra-feitiço de {self.sessao.arquivo.stem}"
-        return f"**{rotulo}:** {texto_contra}"
+        return f"**{_rotulo_vinculo(self.sessao, self.destino)}:** {texto_contra}"
 
     async def selecionar(self, interaction):
         escopo = set(self.paginas[self.pagina])
@@ -2200,7 +2234,7 @@ class LimparContramagiasView(ViewPrivada):
             f"Remover: **{', '.join(self.selecionados) or '--'}**"
         )
         await interaction.response.edit_message(
-            embed=embed_painel("Limpar relação de contra-feitiço", texto),
+            embed=embed_painel(_titulo_limpeza(self.destino), texto),
             view=LimparContramagiasView(
                 self.usuario_id, self.sessao, self.selecionados, self.pagina, self.destino
             ),
@@ -2222,7 +2256,7 @@ class LimparContramagiasView(ViewPrivada):
             f"Página {view.pagina + 1}/{len(view.paginas)}."
         )
         await interaction.response.edit_message(
-            embed=embed_painel("Limpar relação de contra-feitiço", texto), view=view
+            embed=embed_painel(_titulo_limpeza(self.destino), texto), view=view
         )
 
     async def confirmar(self, interaction):
@@ -2231,10 +2265,7 @@ class LimparContramagiasView(ViewPrivada):
             nome for nome in _nomes_contramagia(self.sessao.perfil, self.destino)
             if nome not in removidos
         ]
-        if self.destino == "alvos":
-            self.sessao.perfil.setdefault("contra_feitico", {})["feiticos"] = restantes
-        else:
-            self.sessao.perfil["contramagia"] = restantes
+        _guardar_nomes_vinculo(self.sessao.perfil, self.destino, restantes)
         self.sessao.perfil = normalizar_perfil(self.sessao.perfil)
         self.sessao.salvar_rascunho()
         await abrir_etapa(interaction, self.usuario_id, self.sessao, "defesa")

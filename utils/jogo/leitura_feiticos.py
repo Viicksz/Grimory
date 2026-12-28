@@ -95,7 +95,8 @@ def _teste_de_quem_reage(regra: str) -> bool:
     if re.search(r"\bconjurador (?:deve|realiza)\b", regra, re.IGNORECASE):
         return False
     return bool(re.search(r"\btestes? (?:de|contra)\b", regra, re.IGNORECASE)) and not (
-        re.search(r"\bem testes de\b", regra, re.IGNORECASE)
+        # "debuff em todos os testes de Fortitude" é penalidade, não um teste para resistir.
+        re.search(r"\bem (?:todos os |seus )?testes de\b", regra, re.IGNORECASE)
     )
 
 

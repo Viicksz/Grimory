@@ -109,8 +109,18 @@ def perfil_vazio() -> dict[str, Any]:
         "contra_feitico": {
             "feiticos": [],
         },
+        # Defesas que seguram este feitiço sem encerrá-lo, ao contrário da contramagia.
+        "bloqueio": [],
         "resposta_contrafeitico_automatica": False,
     }
+
+
+def _nomes_sem_repetir(valor: Any) -> list[str]:
+    if isinstance(valor, str):
+        valor = [valor]
+    elif not isinstance(valor, (list, tuple, set)):
+        valor = []
+    return list(dict.fromkeys(str(nome).strip() for nome in valor if str(nome).strip()))
 
 
 def normalizar_perfil(dados: dict[str, Any] | None) -> dict[str, Any]:
@@ -162,6 +172,7 @@ def normalizar_perfil(dados: dict[str, Any] | None) -> dict[str, Any]:
             str(nome).strip() for nome in feiticos if str(nome).strip()
         ))
     }
+    perfil["bloqueio"] = _nomes_sem_repetir(perfil.get("bloqueio"))
 
     mira = str(perfil.get("mira", "")).strip()
     if mira and mira not in MIRAS:
@@ -391,6 +402,32 @@ def separar_regras(descricao: str) -> tuple[str, list[str]]:
     return "\n".join(narracao).strip(), regras
 
 
+def _sem_pontuacao(texto: str) -> str:
+    """Deixa "Seres vivos: recebem" igual a "Seres vivos recebem" na comparação."""
+    return " ".join(re.sub(r"[:;,.]+(?=\s|$)", " ", texto_simples(texto)).split())
+
+
+def _linha_do_uso(uso: dict[str, str]) -> str:
+    """Escreve o uso com o nome na frente, para separar "Objetos" de "Seres vivos"."""
+    nome, cd = uso["nome"].strip().rstrip(".:… "), uso["cd"]
+    mudanca = f"{cd} CD" if cd.startswith(("+", "-")) else f"CD {cd}" if cd else ""
+    texto = f"{uso['texto'].rstrip('.')}."
+    # Nas fichas lidas sozinhas, o nome já é o começo da frase.
+    if _sem_pontuacao(texto).startswith(_sem_pontuacao(nome)):
+        return f"{mudanca}: {texto}" if mudanca else texto
+    return f"{nome} ({mudanca}): {texto}" if mudanca else f"{nome}: {texto}"
+
+
+def _repete_uso(frase: str, usos: list[dict[str, str]]) -> bool:
+    """Diz se a frase é a de um uso, com no máximo três palavras a mais."""
+    frase = _sem_pontuacao(frase)
+    for uso in usos:
+        texto = _sem_pontuacao(uso["texto"])
+        if len(texto.split()) > 3 and texto in frase:
+            return len(frase.split()) - len(texto.split()) <= 3
+    return False
+
+
 def linhas_do_feitico(
     perfil_original: dict[str, Any] | None,
     regras: list[str] | tuple[str, ...] = (),
@@ -404,14 +441,12 @@ def linhas_do_feitico(
     linhas = list(regras)
 
     def ja_escrito(trecho: str) -> bool:
-        return any(texto_simples(trecho) in texto_simples(linha) for linha in linhas)
+        return any(_sem_pontuacao(trecho) in _sem_pontuacao(linha) for linha in linhas)
 
     for uso in perfil["usos"]:
-        if texto_simples(uso["texto"]) in texto_simples(descricao) or ja_escrito(uso["texto"]):
+        if _sem_pontuacao(uso["texto"]) in _sem_pontuacao(descricao) or ja_escrito(uso["texto"]):
             continue
-        cd = uso["cd"]
-        inicio = f"{cd} CD: " if cd.startswith(("+", "-")) else f"CD {cd}: " if cd else ""
-        linhas.append(f"{inicio}{uso['texto'].rstrip('.')}.")
+        linhas.append(_linha_do_uso(uso))
 
     # A condição ("Cego") só serve ao combate; na ficha vale a frase escrita.
     for frase in (
@@ -419,7 +454,7 @@ def linhas_do_feitico(
         perfil.get("detalhes_resposta", ""),
     ):
         frase = " ".join(str(frase).split()).rstrip(".")
-        if frase and not ja_escrito(frase):
+        if frase and not ja_escrito(frase) and not _repete_uso(frase, perfil["usos"]):
             linhas.append(f"{frase}.")
     cura = perfil.get("cura", {})
     if cura.get("formula"):
@@ -512,6 +547,8 @@ def linhas_gerais(
             f"Contra-feitiço de {nome_feitico}: "
             f"{', '.join(contramagias) if contramagias else 'Nenhum.'}"
         )
+        if perfil["bloqueio"]:
+            linhas.append(f"Defesas contra {nome_feitico}: {', '.join(perfil['bloqueio'])}")
     return linhas
 
 
