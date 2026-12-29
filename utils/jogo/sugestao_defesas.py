@@ -84,6 +84,7 @@ def analisar_ataque(
     partes = _partes(pasta)
     danos = f"{perfil['dano'].get('tipo_inicial', '')} {perfil['dano'].get('tipo_sustentado', '')}"
     texto = normalizar_rotulo(f"{descricao} {danos}")
+    usos = normalizar_rotulo(" ".join(uso["texto"] for uso in perfil["usos"]))
 
     def fala_em(padrao: str) -> bool:
         return bool(re.search(rf"\b(?:{padrao})", texto))
@@ -104,7 +105,9 @@ def analisar_ataque(
         duelo=duelo,
         lampejo=lampejo,
         direto=lampejo or mira == "Campo de Visão" or (duelo and not mira),
-        impacto="Dano" in perfil["tipos"] or lampejo,
+        # "Impacto" é só o dano concussivo; "resistência a dano concussivo" não conta.
+        impacto="concussiv" in normalizar_rotulo(danos)
+        or "de dano concussiv" in f"{texto} {usos}",
         azaracao=fala_em(r"azarac") or "azaracao" in normalizar_rotulo(nome),
         trevas=partes[0] == "trevas",
         maldicao="maldicoes" in partes,
@@ -182,18 +185,17 @@ REGRAS: dict[str, Regra] = {
     "Repellium": _repellium,
     "Repellere Basiorum": _se(
         lambda a: 1 <= a.grau <= 2 and (a.azaracao or (a.direto and a.impacto)),
-        "Bloqueia azarações simples e impactos diretos",
+        "Bloqueia azarações simples e dano concussivo direto",
     ),
     "Specullum": _se(
-        lambda a: 1 <= a.grau <= 2 and a.direto and a.impacto, "Desvia feitiços impactantes básicos"
+        lambda a: 1 <= a.grau <= 2 and a.direto and a.impacto, "Desvia feitiços básicos de dano concussivo"
     ),
     # Só a categoria Duelos, mesmo que outro feitiço também seja um lampejo.
     "Protego": _se(
         lambda a: a.duelo and a.direto, "Segura feitiços de duelo lançados diretamente"
     ),
     "Salvio Hexia": _se(
-        lambda a: 1 <= a.grau <= 5 and not a.corporeo,
-        "Impede feitiços incorpóreos até Intermediário Ⅴ",
+        lambda a: a.lampejo and 1 <= a.grau <= 5, "Impede lampejos até Intermediário Ⅴ"
     ),
     "Protego Totalum": _se(lambda a: a.direto, "Impede feitiços de atravessar a área"),
     "Deflecto": _se(lambda a: a.lampejo and 3 <= a.grau <= 5, "Desvia lampejos intermediários"),
@@ -240,10 +242,15 @@ ALVO_ESPECIFICO = (
     "arania exumai", "bestia recedere", "espantamus", "expecto exumai", "expecto malignus",
     "finite patronum", "fragmentum", "inferi quies", "lumos maxima", "repello trouxatum", "tabu",
 )
+# Limites que valem mesmo que, em "Ataques que bloqueia", esteja só "lampejos".
+LIMITES: dict[str, Callable[[Ataque], bool]] = {
+    "protego": lambda ataque: ataque.duelo,
+    "salvio hexia": lambda ataque: ataque.grau <= 5,
+}
 # Palavras que, em "Ataques que bloqueia", ligam uma defesa revisada a um tipo de ataque.
 PALAVRAS = (
     ("lampejo", "lampejo"), ("azarac", "azaracao"), ("trevas", "trevas"),
-    ("maldic", "maldicao"), ("fogo", "fogo"), ("igne", "fogo"), ("corpore", "corporeo"),
+    ("maldic", "maldicao"), ("fogo", "fogo"), ("igne", "fogo"), (r"(?<!in)corpore", "corporeo"),
     ("transfigura", "transfiguracao"), ("runic", "runico"), ("possess", "espirito"),
     ("duelo", "duelo"),
 )
@@ -272,9 +279,11 @@ def sugerir_defesas(
         chave = normalizar_rotulo(nome)
         if chave not in existentes or (chave in achadas and achadas[chave].certa):
             continue
+        if chave in LIMITES and not LIMITES[chave](ataque):
+            continue
         for valor in valores:
             escrito = normalizar_rotulo(valor)
-            if any(palavra in escrito and getattr(ataque, traco) for palavra, traco in PALAVRAS):
+            if any(re.search(palavra, escrito) and getattr(ataque, traco) for palavra, traco in PALAVRAS):
                 achadas[chave] = Sugestao(
                     existentes[chave], f"Você escreveu que ela bloqueia {valor.strip()}"
                 )

@@ -43,12 +43,13 @@ class SugestaoDefesasTests(unittest.TestCase):
         )
         self.assertEqual(
             {nome for nome, certa in contato.items() if certa},
-            {"Deffensio", "Repellium", "Salvio Hexia", "Expecto Slave"},
+            {"Deffensio", "Repellium", "Expecto Slave"},
         )
         lampejo = sugestoes(
             "Fragilis", "Encantamentos", "Básico Ⅰ", texto, tipos=["Debuff"], mira="Lampejo"
         )
         self.assertTrue(lampejo["Fianto Duri"])
+        self.assertTrue(lampejo["Salvio Hexia"])
         # O Protego só segura a categoria Duelos, mesmo contra um lampejo.
         self.assertNotIn("Protego", lampejo)
 
@@ -87,15 +88,66 @@ class SugestaoDefesasTests(unittest.TestCase):
         self.assertEqual(ler_mecanicas("Conjura um lobo.\n**PV: 4.**")[0]["tipos"], [])
         self.assertEqual(ler_mecanicas("Ergue um escudo.\n**PV: 4.**")[0]["tipos"], ["Proteção"])
 
-    def test_salvio_hexia_vai_ate_o_proprio_grau(self) -> None:
-        for grau, segura in (("Básico Ⅰ", True), ("Intermediário Ⅴ", True), ("Avançado Ⅵ", False)):
-            with self.subTest(grau=grau):
-                achadas = sugestoes("X", "Duelos", grau, "Empurra.", tipos=["Dano"])
-                self.assertEqual(achadas.get("Salvio Hexia", False), segura)
-        cordas = sugestoes(
-            "Incarcerous", "DCAT", "Intermediário Ⅳ", "Conjura cordas mágicas.", tipos=["Controle"]
+    def test_salvio_hexia_so_segura_lampejos_ate_o_proprio_grau(self) -> None:
+        for grau, mira, segura in (
+            ("Básico Ⅰ", "Lampejo", True),
+            ("Intermediário Ⅴ", "Lampejo", True),
+            ("Avançado Ⅵ", "Lampejo", False),
+            ("Básico Ⅰ", "Contato", False),
+            ("Básico Ⅰ", "", False),
+        ):
+            for escrito in (None, {"Salvio Hexia": ["Lampejos"]}):
+                with self.subTest(grau=grau, mira=mira, escrito=escrito):
+                    achadas = sugestoes(
+                        "X", "Duelos", grau, "Empurra.", escrito, tipos=["Dano"], mira=mira
+                    )
+                    self.assertEqual(achadas.get("Salvio Hexia", False), segura)
+
+    def test_impacto_e_so_dano_concussivo(self) -> None:
+        concussivo = {"inicial": "1d6+3", "tipo_inicial": "concussivo"}
+        for texto, dano, segura in (
+            ("Empurra.", concussivo, True),
+            ("**1d6+3 de dano concussivo.**", {}, True),
+            ("Empurra.", {"inicial": "1d6+3", "tipo_inicial": "ígneo"}, False),
+            ("Tira a resistência a dano concussivo.", {}, False),
+            ("Enfraquece o alvo.", {}, False),
+        ):
+            with self.subTest(texto=texto, dano=dano):
+                achadas = sugestoes(
+                    "X", "Encantamentos", "Básico Ⅰ", texto, tipos=["Dano"], mira="Lampejo", dano=dano
+                )
+                for defesa in ("Specullum", "Repellere Basiorum"):
+                    self.assertEqual(achadas.get(defesa, False), segura)
+        uso = [{"nome": "Vivos", "cd": "", "texto": "Causa 1d6 de dano concussivo."}]
+        for perfil in (
+            {"usos": uso},
+            {"dano": {"inicial": "", "sustentado": "+2", "tipo_sustentado": "concussivo"}},
+        ):
+            with self.subTest(perfil=perfil):
+                self.assertTrue(sugestoes(
+                    "X", "Duelos", "Básico Ⅰ", "Empurra.", tipos=["Dano"], mira="Lampejo", **perfil
+                )["Specullum"])
+        azaracao = sugestoes(
+            "X", "Encantamentos", "Básico Ⅰ", "Uma azaração.", tipos=["Debuff"], mira="Lampejo"
         )
-        self.assertNotIn("Salvio Hexia", cordas)
+        self.assertTrue(azaracao["Repellere Basiorum"])
+        self.assertNotIn("Specullum", azaracao)
+
+    def test_o_que_foi_escrito_na_revisao_respeita_os_limites(self) -> None:
+        for pasta, segura in (("Duelos", True), ("Encantamentos", False)):
+            with self.subTest(pasta=pasta):
+                achadas = sugestoes(
+                    "X", pasta, "Básico Ⅰ", "Empurra.", {"Protego": ["Lampejos"]},
+                    tipos=["Dano"], mira="Lampejo",
+                )
+                self.assertEqual(achadas.get("Protego", False), segura)
+        for escrito, segura in (("Feitiços corpóreos", True), ("Feitiços incorpóreos", False)):
+            with self.subTest(escrito=escrito):
+                achadas = sugestoes(
+                    "Incarcerous", "DCAT", "Intermediário Ⅳ", "Conjura cordas mágicas.",
+                    {"Escudo Novo": [escrito]}, tipos=["Controle"],
+                )
+                self.assertEqual(achadas.get("Escudo Novo", False), segura)
 
     def test_avada_so_aceita_as_defesas_que_a_citam(self) -> None:
         achadas = sugestoes(
