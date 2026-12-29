@@ -439,18 +439,18 @@ class PerfilFeiticoCombateTests(unittest.TestCase):
             "detalhes_resposta": f"Seres vivos: r{debuff}.",
         })
         self.assertEqual(
-            linhas_do_feitico(perfil, [], "Enfraquece o alvo."),
+            linhas_do_feitico(perfil),
             [
                 ("Objetos", "Reduz os Pontos de Vida do alvo para 2."),
                 ("Seres vivos", f"R{debuff}."),
             ],
         )
         perfil["usos"][1]["nome"] = "Criaturas"
-        self.assertEqual(len(linhas_do_feitico(perfil, [], "")), 2)
+        self.assertEqual(len(linhas_do_feitico(perfil)), 2)
         perfil["detalhes_resposta"] = "O alvo faz um teste de Vontade para resistir."
-        self.assertEqual(len(linhas_do_feitico(perfil, [], "")), 3)
+        self.assertEqual(len(linhas_do_feitico(perfil)), 3)
 
-    def test_uso_lido_da_ficha_nao_repete_o_nome(self) -> None:
+    def test_todo_uso_com_cd_mostra_o_nome_e_a_cd(self) -> None:
         perfil = normalizar_perfil({"usos": [
             {"nome": "Objetos médios", "cd": "+2", "texto": "Objetos médios, como cadeiras."},
             {"nome": "Contra aranhas", "cd": "+2", "texto": "Causa mais dano."},
@@ -458,7 +458,7 @@ class PerfilFeiticoCombateTests(unittest.TestCase):
         self.assertEqual(
             linhas_do_feitico(perfil),
             [
-                ("+2 CD", "Objetos médios, como cadeiras."),
+                ("Objetos médios (+2 CD)", "Objetos médios, como cadeiras."),
                 ("Contra aranhas (+2 CD)", "Causa mais dano."),
             ],
         )

@@ -6,7 +6,12 @@ import re
 from copy import deepcopy
 
 from utils.geral.biblioteca import EntradaBiblioteca, normalizar_rotulo
-from utils.jogo.feiticos_combate import texto_simples, normalizar_perfil, perfil_vazio
+from utils.jogo.feiticos_combate import (
+    normalizar_perfil,
+    perfil_vazio,
+    texto_simples,
+    usos_ja_dizem,
+)
 from utils.jogo.leitura_feiticos import ler_mecanicas, ler_usos
 
 SEPARADOR_USO = " — "
@@ -53,6 +58,13 @@ def _descricao_do_uso(descricao: str, usos: list[dict[str, str]], uso: dict[str,
     linhas = [
         linha for linha in descricao.splitlines()
         if not any(texto in texto_simples(linha) for texto in outros)
+        and not (
+            # Uma frase antiga que junta os usos confundiria quem escolheu só um.
+            uso is not None
+            and linha.strip().startswith(("*", "_"))
+            and texto_simples(uso["texto"]) not in texto_simples(linha)
+            and usos_ja_dizem(linha, usos)
+        )
     ]
     if uso is not None and texto_simples(uso["texto"]) not in texto_simples("\n".join(linhas)):
         linhas.append(f"**{uso['texto']}**")

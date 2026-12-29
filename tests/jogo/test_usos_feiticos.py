@@ -11,6 +11,7 @@ from utils.fichas.fichas import FichaPersonagem
 from utils.geral.biblioteca import EntradaBiblioteca
 from utils.jogo.feiticos_combate import (
     aplicar_perfil,
+    descricao_publica,
     efeitos_publicos,
     extrair_perfil,
     normalizar_perfil,
@@ -201,6 +202,93 @@ class RevisaoTests(unittest.IsolatedAsyncioTestCase):
         view.remover._values = ["0"]
         await view.remover_uso(interacao)
         self.assertEqual(sessao.perfil["usos"], [])
+
+
+class ReductoTests(unittest.TestCase):
+    """Caso real: um uso sumia da ficha quando a descrição já trazia a mesma frase."""
+
+    ALVOS = "caso se trate de uma armadura, amuleto ou arma (incluindo varinhas)"
+    OBJETOS = f"O objeto atingido perde 1 Ponto de Vida e reduz em -2 a sua eficácia, {ALVOS}"
+    PORTADOR = (
+        "Quando lançado contra roupas, acessórios ou armas, causa 1d4+2 de dano concussivo ao portador"
+    )
+    REGRA = f"Reduz em -2 a eficácia do objeto atingido, {ALVOS}"
+    ANTIGA = (
+        "Quando lançado contra roupas, acessórios ou armas, causa 1d4+2 de dano ao portador e "
+        f"reduz em -2 a eficácia do objeto atingido, {ALVOS}."
+    )
+
+    def _perfil(self, **campos):
+        return normalizar_perfil({
+            "usos": [
+                {"nome": "Danificar Objetos", "cd": "", "texto": self.OBJETOS},
+                {"nome": "Dano ao Portador", "cd": "", "texto": self.PORTADOR},
+            ],
+            "efeito_combate": {"condicao": "", "regra": self.REGRA},
+            "dano": {"inicial": "1d4+2", "tipo_inicial": "concussivo"},
+            **campos,
+        })
+
+    def test_todo_uso_aparece_e_a_frase_repetida_sai(self) -> None:
+        esperado = [
+            f"**Danificar Objetos:** `{self.OBJETOS}.`\n**Dano ao Portador:** `{self.PORTADOR}.`"
+        ]
+        for descricao in (
+            "Impacto.",
+            f"Impacto.\n*{self.ANTIGA}*",
+            f"Impacto.\n*{self.OBJETOS}.*\n*{self.ANTIGA}*",
+            f"Impacto.\n**{self.ANTIGA}**\n**Além do dano ao portador, o objeto atingido perde 1 Ponto de Vida.**",
+        ):
+            with self.subTest(descricao=descricao):
+                self.assertEqual(efeitos_publicos(descricao, self._perfil()), esperado)
+                self.assertEqual(descricao_publica(descricao, self._perfil()), "Impacto.")
+
+    def test_informacao_que_nenhum_uso_tem_continua(self) -> None:
+        for frase in (
+            "O objeto atingido perde 2 Pontos de Vida.",
+            "O objeto atingido não perde 1 Ponto de Vida.",
+            "Portador e objeto atingido reduz em -2 a sua eficácia por 3 turnos.",
+        ):
+            with self.subTest(frase=frase):
+                self.assertIn(f"`{frase}`", efeitos_publicos(f"Impacto.\n**{frase}**", self._perfil())[0])
+                self.assertIn(frase, descricao_publica(f"Impacto.\n*{frase}*", self._perfil()))
+
+    def test_nome_do_uso_aparece_mesmo_quando_comeca_a_frase(self) -> None:
+        perfil = {"usos": [{"nome": "Reduz", "cd": "", "texto": "Reduz a eficácia."}]}
+        self.assertEqual(efeitos_publicos("", perfil), ["**Reduz:** `Reduz a eficácia.`"])
+
+    def test_lista_de_cds_na_narracao_nao_se_repete(self) -> None:
+        descricao = "Conjura coisas.\n» **CD:12** Conjura velas.\n» **CD:14** Conjura mesas."
+        perfil = {"usos": [
+            {"nome": "Velas", "cd": "12", "texto": "Conjura velas."},
+            {"nome": "Barcos", "cd": "18", "texto": "Conjura barcos."},
+        ]}
+        self.assertEqual(efeitos_publicos(descricao, perfil), ["**Barcos (CD 18):** `Conjura barcos.`"])
+        self.assertIn("Conjura velas.", descricao_publica(descricao, perfil))
+
+    def test_linha_com_cd_da_ficha_nao_repete_o_uso(self) -> None:
+        perfil = {"usos": [
+            {"nome": "Velas", "cd": "", "texto": "Conjura velas."},
+            {"nome": "Mesas", "cd": "+2", "texto": "Conjura mesas."},
+        ]}
+        esperado = "**Velas:** `Conjura velas.`\n**Mesas (+2 CD):** `Conjura mesas.`"
+        for linha, resto in (("+2 CD → Conjura mesas.", ""), ("+4 CD → Conjura mesas.", "\n`+4 CD → Conjura mesas.`")):
+            with self.subTest(linha=linha):
+                self.assertEqual(
+                    efeitos_publicos(f"**CD Base: Conjura velas.**\n**{linha}**", perfil), [esperado + resto]
+                )
+
+    def test_no_combate_cada_uso_traz_so_a_propria_frase(self) -> None:
+        entrada = EntradaBiblioteca(
+            "Reducto", f"Impacto.\n*{self.ANTIGA}*", {"Dificuldade por ano": "1º Ano: 14+"}, self._perfil()
+        )
+        for nome, texto, dano in (
+            ("Danificar Objetos", self.OBJETOS, ""), ("Dano ao Portador", self.PORTADOR, "1d4+2"),
+        ):
+            with self.subTest(uso=nome):
+                escolhida = entrada_do_uso(entrada, nome)
+                self.assertEqual(escolhida.descricao, f"Impacto.\n**{texto}**")
+                self.assertEqual(escolhida.perfil_combate["dano"]["inicial"], dano)
 
 
 if __name__ == "__main__":

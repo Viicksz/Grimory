@@ -438,6 +438,13 @@ def _sem_pontuacao(texto: str) -> str:
     return " ".join(re.sub(r"[:;,.]+(?=\s|$)", " ", texto_simples(texto)).split())
 
 
+# Não mudam o que uma frase informa.
+LIGACOES = set(
+    "a o as os um uma uns umas de do da dos das em no na nos nas ao aos à às e ou que por para "
+    "com seu sua seus suas base →".split()
+)
+
+
 def _separar_nome_do_uso(frase: str, uso: dict[str, str]) -> tuple[str, str]:
     """Separa "Objetos: reduz a vida" em rótulo e texto, se "Objetos" é o nome do uso."""
     nome = uso["nome"].strip().rstrip(".:… ")
@@ -451,9 +458,9 @@ def _linha_do_uso(uso: dict[str, str]) -> tuple[str, str]:
     """Rótulo e texto do uso, para separar "Objetos" de "Seres vivos"."""
     nome, cd = uso["nome"].strip().rstrip(".:… "), uso["cd"]
     mudanca = f"{cd} CD" if cd.startswith(("+", "-")) else f"CD {cd}" if cd else ""
-    rotulo, texto = _separar_nome_do_uso(f"{uso['texto'].rstrip('.')}.", uso)
-    # Nas fichas lidas sozinhas, o nome já é o começo da frase.
-    if not rotulo and _sem_pontuacao(texto).startswith(_sem_pontuacao(nome)):
+    _, texto = _separar_nome_do_uso(f"{uso['texto'].rstrip('.')}.", uso)
+    # Um nome cortado com "..." só repete o começo da frase.
+    if mudanca and uso["nome"].strip().endswith(("...", "…")):
         return mudanca, texto
     return f"{nome} ({mudanca})" if mudanca else nome, texto
 
@@ -468,18 +475,48 @@ def _repete_uso(frase: str, usos: list[dict[str, str]]) -> bool:
     return False
 
 
+def _palavras(texto: str) -> set[str]:
+    """Palavras e números que carregam informação; "não" e "sem" contam."""
+    return set(re.sub(r"[:;,.()]+(?=\s|$)|(?<!\S)\(", " ", texto_simples(texto)).split()) - LIGACOES
+
+
+def usos_ja_dizem(frase: str, usos: list[dict[str, str]]) -> bool:
+    """Diz se tudo o que a frase informa já está nos usos, mesmo com outra redação."""
+    ditas = [_palavras(f"{uso['nome']} {uso['texto']} {uso['cd']} cd") for uso in usos]
+    # "Além do dano..., o objeto perde 1 PV": o começo só liga à frase anterior.
+    frase = re.sub(r"^\W*além d[^,]*,\s*", "", frase, flags=re.IGNORECASE)
+    if not _palavras(frase):
+        return False
+    if any(_palavras(frase) <= uso for uso in ditas):
+        return True
+    # Uma frase antiga pode juntar dois usos; "objetos e seres vivos" não é esse caso.
+    partes = [_palavras(parte) for parte in re.split(r"\s+e\s+|[.;]\s+", frase)]
+    return all(len(parte) >= 3 and any(parte <= uso for uso in ditas) for parte in partes)
+
+
 def linhas_do_feitico(
     perfil_original: dict[str, Any] | None,
     regras: list[str] | tuple[str, ...] = (),
-    descricao: str = "",
+    narracao: str = "",
 ) -> list[tuple[str, str]]:
     """Rótulo (ou "") e texto do que o feitiço faz: frases do mestre, cura, cobertura e dano.
 
     O que uma frase de ``regras`` já diz não é repetido em forma de campo.
     """
     perfil = normalizar_perfil(perfil_original)
-    linhas: list[tuple[str, str]] = []
+    # O que foi cadastrado como uso sempre aparece, na ordem da revisão. Só não se repete
+    # a lista "» CD:12 ..." que a narração já mostra, dividida em seções.
+    listados = [
+        texto_simples(linha) for linha in narracao.splitlines()
+        if re.match(r"\W*(?:CD\b|\d+\s*CD\b)", linha, re.IGNORECASE)
+    ]
+    linhas = [
+        _linha_do_uso(uso) for uso in perfil["usos"]
+        if not any(texto_simples(uso["texto"]) in linha for linha in listados)
+    ]
     for regra in regras:
+        if usos_ja_dizem(regra, perfil["usos"]):
+            continue
         # Só o nome de um uso é rótulo; outro ":" faz parte da frase do mestre.
         separadas = (_separar_nome_do_uso(regra, uso) for uso in perfil["usos"])
         linhas.append(next((linha for linha in separadas if linha[0]), ("", regra)))
@@ -490,18 +527,17 @@ def linhas_do_feitico(
             for rotulo, texto in linhas
         )
 
-    for uso in perfil["usos"]:
-        if _sem_pontuacao(uso["texto"]) in _sem_pontuacao(descricao) or ja_escrito(uso["texto"]):
-            continue
-        linhas.append(_linha_do_uso(uso))
-
     # A condição ("Cego") só serve ao combate; na ficha vale a frase escrita.
     for frase in (
         perfil.get("efeito_combate", {}).get("regra", ""),
         perfil.get("detalhes_resposta", ""),
     ):
         frase = " ".join(str(frase).split()).rstrip(".")
-        if frase and not ja_escrito(frase) and not _repete_uso(frase, perfil["usos"]):
+        if frase and not (
+            ja_escrito(frase)
+            or usos_ja_dizem(frase, perfil["usos"])
+            or _repete_uso(frase, perfil["usos"])
+        ):
             linhas.append(("", f"{frase}."))
 
     def com_rotulo(rotulo: str, valor: str, *frases: str) -> None:
@@ -609,6 +645,15 @@ def descricao_publica(descricao: str, perfil: dict[str, Any] | None) -> str:
     Sem revisão não há esse campo, e as regras continuam em negrito no fim.
     """
     narracao, regras = separar_regras(descricao)
+    usos = normalizar_perfil(perfil)["usos"] if perfil else []
+    if usos:
+        # Frase de regra em itálico, ou igual à de um uso, já está em "Efeitos".
+        textos = {texto_simples(uso["texto"]) for uso in usos}
+        narracao = "\n".join(
+            linha for linha in narracao.splitlines()
+            if texto_simples(linha) not in textos
+            and not (re.fullmatch(r"([*_])[^*_].*\.\1", linha) and usos_ja_dizem(linha, usos))
+        ).strip()
     partes = [narracao] if narracao else []
     if not perfil:
         partes.extend(f"**{linha}**" for linha in regras)
@@ -638,7 +683,8 @@ def efeitos_publicos(descricao: str, perfil: dict[str, Any] | None) -> list[str]
     """Texto do campo "Efeitos" de uma ficha revisada."""
     if not perfil:
         return []
-    return _em_campos(linhas_do_feitico(perfil, separar_regras(descricao)[1], descricao))
+    narracao, regras = separar_regras(descricao)
+    return _em_campos(linhas_do_feitico(perfil, regras, narracao))
 
 
 def propriedades_magicas(
