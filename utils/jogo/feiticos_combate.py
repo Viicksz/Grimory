@@ -494,6 +494,43 @@ def usos_ja_dizem(frase: str, usos: list[dict[str, str]]) -> bool:
     return all(len(parte) >= 3 and any(parte <= uso for uso in ditas) for parte in partes)
 
 
+def _ja_nas_propriedades(regra: str, perfil: dict[str, Any]) -> bool:
+    """Diz se a linha antiga é só um dado que as Propriedades Mágicas já mostram.
+
+    "Contra-feitiço: Reducto." não é efeito. Se a revisão não preencheu o campo, ou se
+    a linha traz mais alguma regra, ela continua visível.
+    """
+    linha = _sem_pontuacao(regra)
+    if re.search(r"[.;]\s+\S", regra):
+        return False
+    contra = re.match(r"contra[- ]?(?:feitiços?|magias?|mágicas?)\b\s*(.+)", linha)
+    if contra:
+        nomes = {texto_simples(nome) for nome in perfil["contramagia"]}
+        citados = set(re.split(r"\s*,\s*|\s+(?:e|ou)\s+", contra.group(1)))
+        rotulada = re.match(r"[^:]{0,20}:", regra)
+        return citados <= nomes or bool(
+            rotulada and (nomes or "propria" in perfil["conferidos"])
+        )
+    publicada = linha_duracao(perfil)
+    prazo = r"(\S+ (?:turnos?|rodadas?|cenas?|minutos?|horas?|dias?))"
+    if re.fullmatch(rf"(?:duração|dura|durante|permanece por) {prazo}(?: ou até (?:se quebrar|ser quebrad[oa]))?", linha):
+        # Uma duração "Instantânea" não diz o prazo que está nesta linha.
+        return bool(publicada) and "Instantânea" not in publicada
+    fora = re.fullmatch(rf"fora de combate (?:dura|permanece)(?: por)? {prazo}", linha)
+    if fora:
+        return fora.group(1) in publicada.casefold()
+    for rotulo, valor in (
+        (r"pv|pontos? de vida", perfil["protecao"].get("pv")),
+        ("alcance", perfil.get("alcance")),
+        ("alvos?", perfil.get("alvo")),
+        ("tempo de execução|execução|ativação", perfil.get("ativacao")),
+        ("tipo de feitiço|mira", perfil.get("mira")),
+    ):
+        if re.match(rf"(?:{rotulo})\s*:", regra, re.IGNORECASE):
+            return bool(valor)
+    return False
+
+
 def linhas_do_feitico(
     perfil_original: dict[str, Any] | None,
     regras: list[str] | tuple[str, ...] = (),
@@ -516,6 +553,8 @@ def linhas_do_feitico(
     ]
     for regra in regras:
         if usos_ja_dizem(regra, perfil["usos"]):
+            continue
+        if _ja_nas_propriedades(regra, perfil):
             continue
         # Só o nome de um uso é rótulo; outro ":" faz parte da frase do mestre.
         separadas = (_separar_nome_do_uso(regra, uso) for uso in perfil["usos"])

@@ -640,6 +640,47 @@ class PerfilFeiticoCombateTests(unittest.TestCase):
                     efeitos_publicos("", {"cura": {"formula": formula}}), [f"**Cura:** `{formula}`"]
                 )
 
+    def test_contra_feitico_nao_aparece_nos_efeitos(self) -> None:
+        # Caso real do Reparo: a linha da ficha antiga saía como se fosse um efeito.
+        linha = "Contra-feitiço: Reducto."
+        for perfil, esperado in (
+            ({"contramagia": ["Reducto"]}, ["`Conserta.`"]),
+            ({"contramagia": [], "conferidos": ["propria"]}, ["`Conserta.`"]),
+            # Sem resposta na revisão, a informação só existe nesta linha.
+            ({"contramagia": []}, [f"`{linha}`\n`Conserta.`"]),
+        ):
+            with self.subTest(perfil=perfil):
+                self.assertEqual(efeitos_publicos(f"**{linha}**\n**Conserta.**", perfil), esperado)
+        self.assertIn(
+            "**Contra-feitiço de Reparo:** `Reducto`",
+            propriedades_magicas({"contramagia": ["Reducto"]}, "Reparo")[0],
+        )
+
+    def test_so_sai_dos_efeitos_o_que_as_propriedades_ja_mostram(self) -> None:
+        cheio = {
+            "contramagia": ["Reducto", "Reparifarge"], "alcance": "Médio", "alvo": "Objeto",
+            "duracao": {"unidade": "Turno", "valor": "1d4+2"}, "protecao": {"pv": "4"},
+        }
+        for linha in (
+            "Contra-feitiço: Reducto.", "Contra feitiço Reducto", "Contrafeitiço: Reducto e Reparifarge",
+            "Contra-magia: Reducto.", "Durante 1d4+2 turnos ou até se quebrar.", "Duração: 1d4+2 turnos",
+            "Alcance: Médio.", "Alvo: Objeto.",
+        ):
+            with self.subTest(linha=linha):
+                self.assertEqual(efeitos_publicos(f"Narração.\n**{linha}**", cheio), [])
+                self.assertIn(linha, efeitos_publicos(f"Narração.\n**{linha}**", {"tipos": ["Dano"]})[0])
+        for linha in (
+            "Contra-feitiço: Reducto. O alvo cai.",
+            "Contra-feitiço que absorve lampejos.",
+            "Durante 1d4+2 turnos, o alvo fica cego.",
+            "Fora de combate, permanece por 2d8+4 minutos.",
+            "Garras/Bico: 1d6+2 de dano cortante ou perfurante.",
+        ):
+            with self.subTest(linha=linha):
+                self.assertIn(linha, efeitos_publicos(f"Narração.\n**{linha}**", cheio)[0])
+        instantaneo = {"duracao": {"unidade": "Instantâneo"}}
+        self.assertTrue(efeitos_publicos("**Durante 2 turnos.**", instantaneo))
+
     def test_efeito_longo_continua_sem_perder_texto(self) -> None:
         frase = " ".join(f"palavra{numero}" for numero in range(300)) + "."
         valores = efeitos_publicos(f"**{frase}**", {"tipos": ["Utilidade"]})
